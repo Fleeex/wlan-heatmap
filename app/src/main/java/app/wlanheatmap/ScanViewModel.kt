@@ -110,6 +110,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var sessionRooms: List<SessionRoom> = emptyList()
     @Volatile private var sessionOpenings: List<SessionOpening> = emptyList()
     private var pendingOpeningRay: CornerRay? = null
+    @Volatile private var suppressed: List<Vec2> = emptyList()
 
     // Ausrichtung Sitzung -> Etage
     private var alignT = Transform2.IDENTITY
@@ -227,22 +228,28 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 Room(sr.id, sr.name, if (snapped.size == 1) listOf(snapped[0].a, snapped[0].b) else snapped.map { it.a })
             }
             val roomWalls = builtRooms.flatMap { it.walls }
-            val auto = RoomSnapper.withoutDuplicates(
-                FloorPlanBuilder.buildFromEvidence(snapshot, hints),
+            val polys = builtRooms.filter { it.corners.size >= 3 }.map { it.corners }
+            val auto = RoomSnapper.withoutThroughWindowWalls(
+                RoomSnapper.withoutDuplicates(FloorPlanBuilder.buildFromEvidence(snapshot, hints), roomWalls, rooms = polys),
                 roomWalls,
-                rooms = builtRooms.filter { it.corners.size >= 3 }.map { it.corners },
+                polys,
             )
             val allWalls = roomWalls + auto
             val manualOpenings = openings.mapNotNull { so ->
                 val ends = so.fixed ?: run {
-                    val r = so.rays.orEmpty()
-                    val pa = r.getOrNull(0)?.project(heights.first, heights.second)
-                    val pb = r.getOrNull(1)?.project(heights.first, heights.second)
+                    val r0 = so.rays?.getOrNull(0)
+                    val r1 = so.rays?.getOrNull(1)
+                    // Zuerst dort, wo der Blick die Wand trifft; nur ohne Wand der Boden-Schnitt
+                    val pa = r0?.let { OpeningDetector.hitWall(it, allWalls) ?: it.project(heights.first, heights.second) }
+                    val pb = r1?.let { OpeningDetector.hitWall(it, allWalls) ?: it.project(heights.first, heights.second) }
                     if (pa == null || pb == null) null else OpeningDetector.snapToWall(pa, pb, allWalls)
                 }
                 ends?.let { Opening(so.id, so.type, it.first, it.second, auto = false) }
             }
-            val allOpenings = OpeningDetector.merge(manualOpenings, OpeningDetector.detect(allWalls, snapshot))
+            val allOpenings = OpeningDetector.withoutSuppressed(
+                OpeningDetector.merge(manualOpenings, OpeningDetector.detect(allWalls, snapshot)),
+                suppressed,
+            ).filter { OpeningDetector.isPlausible(it, allWalls) }
 
             val alignResults = if (wantAlign && ref != null && snapshot != null) {
                 AlignmentSolver.solve(ref, AlignmentSolver.strongPoints(snapshot))
@@ -306,6 +313,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         sessionRooms = floor.rooms.map { SessionRoom(it.id, it.name, fixed = it.corners.map(inv::apply)) } + sessionRooms
         sessionOpenings = floor.openings.filter { !it.auto }
             .map { SessionOpening(it.id, it.type, fixed = inv.apply(it.a) to inv.apply(it.b)) } + sessionOpenings
+        suppressed = floor.suppressedOpenings.map(inv::apply) + suppressed
         _state.update {
             it.copy(
                 align = AlignState.ALIGNED,
@@ -346,7 +354,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     _state.update {
                         it.copy(
                             pendingOpening = ray.project(it.floorY, it.ceilingY),
-                            hint = "Jetzt die andere Seite der Öffnung am Boden anpeilen und erneut setzen.",
+                            hint = "Jetzt die andere Kante anpeilen und erneut setzen.",
                         )
                     }
                 } else {
@@ -402,6 +410,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun deleteOpening(id: String) {
+        _state.value.openings.firstOrNull { it.id == id && it.auto }?.let { o ->
+            suppressed = suppressed + Vec2((o.a.x + o.b.x) / 2, (o.a.y + o.b.y) / 2)
+        }
         sessionOpenings = sessionOpenings.filterNot { it.id == id }
         _state.update { s -> s.copy(openings = s.openings.filterNot { it.id == id }) }
         replan()
@@ -500,6 +511,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         sessionRooms = emptyList()
         sessionOpenings = emptyList()
         pendingOpeningRay = null
+        suppressed = emptyList()
         alignCandidates = emptyList()
         val floor = project.floors[index]
         val needsAlign = !floor.isEmpty
@@ -547,6 +559,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 path = st.path.map(t::apply),
                 evidenceCellM = evidence.cellM,
                 evidence = evidence.exportCells(t),
+                suppressedOpenings = suppressed.map(t::apply),
                 ceilingHeightM = ceilingHeight,
             )
             project = project.copy(

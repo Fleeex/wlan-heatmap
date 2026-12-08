@@ -33,6 +33,8 @@ data class Floor(
     val path: List<Vec2> = emptyList(),
     val evidenceCellM: Float = 0.05f,
     val evidence: List<EvidenceCell> = emptyList(),
+    /** Stellen, an denen der Nutzer automatisch erkannte Öffnungen gelöscht hat. */
+    val suppressedOpenings: List<Vec2> = emptyList(),
     /** Deckenhöhe über dem Boden, falls bekannt. */
     val ceilingHeightM: Float? = null,
 ) {

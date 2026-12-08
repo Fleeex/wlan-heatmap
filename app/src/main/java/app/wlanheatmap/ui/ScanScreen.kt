@@ -223,8 +223,8 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                     Text(
                         when {
                             isCorner -> "Ecken: ${state.corners.size} – Fadenkreuz auf die ${state.tool.label} richten"
-                            state.pendingOpening == null -> "Eine Seite der/des ${state.tool.label} am Boden anpeilen"
-                            else -> "Andere Seite anpeilen"
+                            state.pendingOpening == null -> "Fadenkreuz auf eine Kante der/des ${state.tool.label} richten"
+                            else -> "Andere Kante anpeilen"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(top = 4.dp),

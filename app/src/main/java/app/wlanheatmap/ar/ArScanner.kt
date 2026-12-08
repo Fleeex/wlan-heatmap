@@ -74,6 +74,7 @@ class ArScanner(
 
     private var depthSupported = false
     private var depthActive = false
+    private var lastDepthOkMs = -10_000L
     private var frameCount = 0
     private var floorY: Float? = null
     private var haveFloorPlane = false
@@ -186,7 +187,10 @@ class ArScanner(
             val fy = floorY
             if (fy != null) {
                 if (depthSupported && frameCount++ % 3 == 0) {
-                    depthActive = DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot, ceilingY())
+                    if (DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot, ceilingY())) {
+                        lastDepthOkMs = android.os.SystemClock.elapsedRealtime()
+                    }
+                    depthActive = android.os.SystemClock.elapsedRealtime() - lastDepthOkMs < 2000
                 }
                 segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), evidence)
             }

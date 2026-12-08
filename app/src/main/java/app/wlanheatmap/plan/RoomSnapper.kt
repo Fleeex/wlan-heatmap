@@ -28,6 +28,7 @@ object RoomSnapper {
     // echte Ecken hatten über beide Wände ≥ 2676 bei direktem Kamm ≤ 845.
     private const val PRUNE_RATIO = 0.6f
     private const val INSIDE_MARGIN_M = 0.3f
+    private const val BEHIND_MAX_M = 1.5f
     private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
 
     fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> {
@@ -175,6 +176,35 @@ object RoomSnapper {
             }
             duplicate || inside
         }
+
+    /**
+     * Entfernt automatische Wände, die parallel hinter einer Raumwand und außerhalb aller Räume liegen.
+     * Sie entstehen, wenn die Kamera durch Fensterglas misst (im 4. echten Scan 0,2–0,9 m hinter der Wand,
+     * mit „Fenstern“ darauf).
+     */
+    fun withoutThroughWindowWalls(auto: List<Wall>, roomWalls: List<Wall>, rooms: List<List<Vec2>>): List<Wall> {
+        if (roomWalls.isEmpty() || rooms.isEmpty()) return auto
+        return auto.filterNot { w ->
+            val mid = Vec2((w.a.x + w.b.x) / 2, (w.a.y + w.b.y) / 2)
+            if (rooms.any { it.size >= 3 && inside(mid, it) }) return@filterNot false
+            val lw = length(w)
+            if (lw < 1e-3f) return@filterNot true
+            roomWalls.any { m ->
+                val lm = length(m)
+                if (lm < 1e-3f) return@any false
+                val ux = (m.b.x - m.a.x) / lm
+                val uz = (m.b.y - m.a.y) / lm
+                val sin = abs(ux * (w.b.y - w.a.y) / lw - uz * (w.b.x - w.a.x) / lw)
+                if (sin > 0.17f) return@any false
+                val perp = abs(-(mid.x - m.a.x) * uz + (mid.y - m.a.y) * ux)
+                if (perp > BEHIND_MAX_M) return@any false
+                val t0 = (w.a.x - m.a.x) * ux + (w.a.y - m.a.y) * uz
+                val t1 = (w.b.x - m.a.x) * ux + (w.b.y - m.a.y) * uz
+                val overlap = minOf(maxOf(t0, t1), lm) - maxOf(minOf(t0, t1), 0f)
+                overlap >= 0.5f * lw
+            }
+        }
+    }
 
     private fun inside(p: Vec2, poly: List<Vec2>): Boolean {
         var inside = false

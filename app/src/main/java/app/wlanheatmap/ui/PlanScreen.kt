@@ -262,7 +262,7 @@ fun PlanScreen(
                                 if (opening.auto) " · automatisch erkannt" else "",
                             Modifier.weight(1f),
                         )
-                        if (!opening.auto) TextButton(onClick = { onDeleteOpening(opening.id); selectedOpening = null }) { Text("Löschen") }
+                        TextButton(onClick = { onDeleteOpening(opening.id); selectedOpening = null }) { Text("Löschen") }
                     }
                     else -> Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(

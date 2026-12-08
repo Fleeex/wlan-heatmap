@@ -85,4 +85,13 @@ class RoomSnapperTest {
         val left = RoomSnapper.withoutDuplicates(listOf(sofa), manual, rooms = listOf(manual.map { it.a }))
         assertTrue(left.isEmpty())
     }
+
+    @Test
+    fun wallBehindRoomWallFromWindowIsRemoved() {
+        val manual = room(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f))
+        val behind = Wall(Vec2(1f, -0.6f), Vec2(3f, -0.65f)) // 60 cm hinter der Wand y = 0
+        val otherRoom = Wall(Vec2(6f, 0f), Vec2(6f, 3f)) // eigene Wand weiter weg, quer
+        val left = RoomSnapper.withoutThroughWindowWalls(listOf(behind, otherRoom), manual, listOf(manual.map { it.a }))
+        assertEquals(listOf(otherRoom), left)
+    }
 }

@@ -1,5 +1,6 @@
 package app.wlanheatmap.plan
 
+import app.wlanheatmap.model.CornerRay
 import app.wlanheatmap.model.Opening
 import app.wlanheatmap.model.OpeningType
 import app.wlanheatmap.model.PlanMath
@@ -20,6 +21,8 @@ object OpeningDetector {
     private const val MIN_VOTES = 2f
     private const val MIN_SHARE = 0.25f
     private const val SNAP_M = 0.5f
+    private const val MAX_WIDTH_M = 4f
+    private const val ON_WALL_M = 0.25f
 
     private val DOOR_WIDTH = 0.55f..2.2f
     private val WINDOW_WIDTH = 0.35f..3.5f
@@ -83,6 +86,50 @@ object OpeningDetector {
         }
         return out
     }
+
+    /**
+     * Punkt, an dem der Blickstrahl (von oben gesehen) die nächste Wand trifft. So kann man eine
+     * Öffnung direkt anpeilen, in jeder Höhe – der frühere Schnitt mit dem Boden landete bei Fenstern
+     * meterweit hinter der Wand.
+     */
+    fun hitWall(ray: CornerRay, walls: List<Wall>): Vec2? {
+        val len = kotlin.math.hypot(ray.dx, ray.dz)
+        if (len < 0.05f) return null
+        val ux = ray.dx / len
+        val uz = ray.dz / len
+        var best: Vec2? = null
+        var bestT = Float.MAX_VALUE
+        for (w in walls) {
+            val ex = w.b.x - w.a.x
+            val ez = w.b.y - w.a.y
+            val cross = ux * ez - uz * ex
+            if (kotlin.math.abs(cross) < 1e-4f) continue
+            val qx = w.a.x - ray.ox
+            val qz = w.a.y - ray.oz
+            val t = (qx * ez - qz * ex) / cross
+            val s = (qx * uz - qz * ux) / cross
+            if (t > 0.3f && t < bestT && s >= -0.05f && s <= 1.05f) {
+                bestT = t
+                best = Vec2(ray.ox + ux * t, ray.oz + uz * t)
+            }
+        }
+        return best
+    }
+
+    /** Öffnung liegt auf einer Wand und hat eine realistische Breite. */
+    fun isPlausible(o: Opening, walls: List<Wall>): Boolean {
+        if (o.widthM !in 0.3f..MAX_WIDTH_M) return false
+        val mid = Vec2((o.a.x + o.b.x) / 2, (o.a.y + o.b.y) / 2)
+        return walls.any { PlanMath.distToSegment(mid, it) <= ON_WALL_M }
+    }
+
+    /** Automatische Öffnungen an Stellen, an denen der Nutzer eine gelöscht hat, nicht wieder anzeigen. */
+    fun withoutSuppressed(openings: List<Opening>, suppressed: List<Vec2>): List<Opening> =
+        if (suppressed.isEmpty()) openings else openings.filterNot { o ->
+            if (!o.auto) return@filterNot false
+            val mid = Vec2((o.a.x + o.b.x) / 2, (o.a.y + o.b.y) / 2)
+            suppressed.any { kotlin.math.hypot(it.x - mid.x, it.y - mid.y) < 0.4f }
+        }
 
     /** Legt eine von Hand gesetzte Öffnung auf die nächste Wand (falls eine nah genug ist). */
     fun snapToWall(a: Vec2, b: Vec2, walls: List<Wall>): Pair<Vec2, Vec2> {
