@@ -2,5 +2,6 @@
 <paths>
     <cache-path name="updates" path="updates/" />
     <external-files-path name="scans" path="scans/" />
+    <external-files-path name="exports" path="exports/" />
     <files-path name="scans_internal" path="scans/" />
 </paths>

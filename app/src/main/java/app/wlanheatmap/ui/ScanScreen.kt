@@ -45,6 +45,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.wlanheatmap.ScanUiState
 import app.wlanheatmap.ScanViewModel
+import app.wlanheatmap.AlignState
+import app.wlanheatmap.Tool
+import app.wlanheatmap.model.PlanMath
 import app.wlanheatmap.ar.ArScanner
 import app.wlanheatmap.ar.CornerMode
 import app.wlanheatmap.nn.SegmentationRunner
@@ -53,7 +56,6 @@ import app.wlanheatmap.nn.SegmentationRunner
 fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modifier) {
     val activity = LocalContext.current as Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    var mode by remember { mutableStateOf(CornerMode.FLOOR) }
     var details by remember { mutableStateOf(false) }
     var showHeightDialog by remember { mutableStateOf(false) }
     val scanner = remember {
@@ -61,7 +63,7 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
             activity = activity,
             evidence = vm.evidence,
             onFrame = { vm.onFrame(it) },
-            onCorner = { vm.addCorner(it) },
+            onCorner = { vm.onAimed(it) },
             onHint = { vm.setHint(it) },
         )
     }
@@ -73,6 +75,14 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
             setRenderer(scanner)
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             setWillNotDraw(false)
+        }
+    }
+
+    // Gespeicherte Deckenhöhe einer geladenen Etage an den Scanner geben
+    LaunchedEffect(state.pendingCeilingHeight) {
+        state.pendingCeilingHeight?.let {
+            scanner.setCeilingHeight(it)
+            vm.ceilingHeightConsumed()
         }
     }
 
@@ -118,14 +128,18 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                         state.arError ?: if (!state.tracking) {
                             "Suche Umgebung … Kamera langsam bewegen"
                         } else {
-                            state.wifiProblem?.let { "⚠ $it" }
-                                ?: "${state.rssiDbm?.let { "$it dBm" } ?: "– dBm"} · ${state.samples.size} Punkte"
+                            "${state.rooms.size} Räume · ${PlanMath.squareMeters(state.totalAreaM2)}" +
+                                if (!state.floorDetected) " · Boden?" else ""
                         }
                         ) + if (details) " ▴" else " ▾",
                     style = MaterialTheme.typography.labelLarge,
                 )
                 if (details) {
-                    Text(state.ssid ?: "WLAN: –", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        state.wifiProblem?.let { "WLAN: $it" }
+                            ?: "WLAN: ${state.ssid ?: "–"} · ${state.rssiDbm?.let { "$it dBm" } ?: "–"} · ${state.samples.size} Messpunkte",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
                     Text("Wände: ${state.walls.size + state.manualWalls.size}", style = MaterialTheme.typography.bodySmall)
                     Text(
                         "Tiefe: ${if (state.depthActive) "aktiv" else "–"}  ·  KI: ${if (state.nnActive) "aktiv" else "–"}",
@@ -169,25 +183,22 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                     modifier = Modifier.padding(bottom = 6.dp),
                 ) { Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall) }
             }
+            AlignBanner(state, vm)
             Surface(
                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
                 shape = MaterialTheme.shapes.medium,
             ) {
                 Column(Modifier.padding(8.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(
-                            selected = mode == CornerMode.FLOOR,
-                            onClick = { mode = CornerMode.FLOOR },
-                            label = { Text("Boden") },
-                        )
-                        FilterChip(
-                            selected = mode == CornerMode.CEILING,
-                            onClick = { mode = CornerMode.CEILING },
-                            label = { Text("Decke") },
-                        )
-                        Text("Ecken: ${state.corners.size}", style = MaterialTheme.typography.labelLarge)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Tool.entries.forEach { t ->
+                            FilterChip(
+                                selected = state.tool == t,
+                                onClick = { vm.setTool(t) },
+                                label = { Text(t.label, style = MaterialTheme.typography.labelMedium) },
+                            )
+                        }
                     }
-                    if (mode == CornerMode.CEILING) {
+                    if (state.tool == Tool.CEILING_CORNER) {
                         Row(
                             Modifier.fillMaxWidth().padding(top = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -208,20 +219,69 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                             TextButton(onClick = { showHeightDialog = true }) { Text("Eingeben") }
                         }
                     }
+                    val isCorner = state.tool == Tool.FLOOR_CORNER || state.tool == Tool.CEILING_CORNER
+                    Text(
+                        when {
+                            isCorner -> "Ecken: ${state.corners.size} – Fadenkreuz auf die ${state.tool.label} richten"
+                            state.pendingOpening == null -> "Eine Seite der/des ${state.tool.label} am Boden anpeilen"
+                            else -> "Andere Seite anpeilen"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { scanner.requestCorner(mode) },
+                            onClick = {
+                                scanner.requestCorner(if (state.tool == Tool.CEILING_CORNER) CornerMode.CEILING else CornerMode.FLOOR)
+                            },
                             enabled = state.tracking,
                             modifier = Modifier.weight(1f),
-                        ) { Text("Ecke setzen") }
-                        OutlinedButton(
-                            onClick = { vm.closeRoom() },
-                            enabled = state.corners.size >= 2,
-                            modifier = Modifier.weight(1f),
-                        ) { Text("Fertig") }
-                        TextButton(onClick = { vm.undoCorner() }, enabled = state.corners.isNotEmpty()) { Text("↩") }
+                        ) { Text("Setzen") }
+                        if (isCorner) {
+                            OutlinedButton(
+                                onClick = { vm.closeRoom() },
+                                enabled = state.corners.size >= 2,
+                                modifier = Modifier.weight(1f),
+                            ) { Text("Raum fertig") }
+                        }
+                        TextButton(
+                            onClick = { vm.undo() },
+                            enabled = state.corners.isNotEmpty() || state.pendingOpening != null,
+                        ) { Text("↩") }
                     }
                 }
+            }
+        }
+    }
+}
+
+/** Hinweis und Bedienung, solange eine gespeicherte Etage noch nicht auf die neue Sitzung ausgerichtet ist. */
+@Composable
+private fun AlignBanner(state: ScanUiState, vm: ScanViewModel) {
+    if (state.align != AlignState.SEARCHING && state.align != AlignState.UNCERTAIN) return
+    Surface(
+        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.95f),
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.padding(bottom = 6.dp),
+    ) {
+        Column(Modifier.padding(8.dp)) {
+            if (state.align == AlignState.SEARCHING) {
+                Text(
+                    "Ausrichtung läuft – bereits gescannte Wände filmen. Neue Daten werden erst nach der Ausrichtung gespeichert.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            } else {
+                Text(
+                    "Vorschlag (${(state.alignShare * 100).toInt()} % Übereinstimmung) – lila Linien in der Karte prüfen.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (state.align == AlignState.UNCERTAIN) {
+                    Button(onClick = { vm.acceptAlignCandidate() }) { Text("Passt") }
+                    OutlinedButton(onClick = { vm.nextAlignCandidate() }) { Text("Anderer") }
+                }
+                TextButton(onClick = { vm.skipAlignmentAsNewFloor() }) { Text("Als neue Etage") }
             }
         }
     }

@@ -12,18 +12,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import app.wlanheatmap.ScanUiState
+import app.wlanheatmap.model.OpeningType
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.plan.RoomPolygon
 import kotlin.math.max
 import kotlin.math.min
 
-/** Kleine Live-Karte im Scan-Tab: Wände, gesetzte Ecken und die eigene Position. */
+/** Kleine Live-Karte im Scan-Tab: Räume, Wände, Öffnungen, gesetzte Ecken, Ausrichtungsvorschlag, Position. */
 @Composable
 fun MiniPlan(state: ScanUiState, modifier: Modifier = Modifier) {
     Surface(modifier, color = Color.Black.copy(alpha = 0.55f), shape = MaterialTheme.shapes.medium) {
         Canvas(Modifier.fillMaxSize().padding(6.dp)) {
             val pts = ArrayList<Vec2>()
-            (state.walls + state.manualWalls).forEach { pts += it.a; pts += it.b }
+            (state.walls + state.manualWalls + state.alignPreview).forEach { pts += it.a; pts += it.b }
             pts += state.corners
             state.position?.let { pts += it }
             if (pts.isEmpty()) return@Canvas
@@ -38,14 +39,20 @@ fun MiniPlan(state: ScanUiState, modifier: Modifier = Modifier) {
             val oy = (size.height - (maxY - minY) * scale) / 2
             fun map(p: Vec2) = Offset(ox + (p.x - minX) * scale, oy + (p.y - minY) * scale)
 
+            state.alignPreview.forEach {
+                drawLine(Color(0xFFCE93D8), map(it.a), map(it.b), strokeWidth = 2.dp.toPx())
+            }
             state.walls.forEach {
-                drawLine(Color.LightGray, map(it.a), map(it.b), strokeWidth = 3.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color.LightGray, map(it.a), map(it.b), strokeWidth = 2.dp.toPx(), cap = StrokeCap.Round)
             }
             state.manualWalls.forEach {
-                drawLine(Color.White, map(it.a), map(it.b), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
+                drawLine(Color.White, map(it.a), map(it.b), strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
             }
-            // Noch nicht abgeschlossener Raum: Ecken verbinden
-            // Vorschau, wie der Raum bei "Fertig" übernommen wird (Reihenfolge repariert, rechtwinklig)
+            state.openings.forEach {
+                val c = if (it.type == OpeningType.DOOR) Color(0xFF81C784) else Color(0xFF64B5F6)
+                drawLine(c, map(it.a), map(it.b), strokeWidth = 4.dp.toPx())
+            }
+            // Vorschau, wie der Raum bei „Raum fertig“ übernommen wird
             if (state.corners.size >= 3) {
                 RoomPolygon.fromCorners(state.corners).forEach {
                     drawLine(Color(0xFFFF9800), map(it.a), map(it.b), strokeWidth = 2.dp.toPx())
@@ -55,8 +62,9 @@ fun MiniPlan(state: ScanUiState, modifier: Modifier = Modifier) {
                     drawLine(Color(0xFFFF9800), map(a), map(b), strokeWidth = 2.dp.toPx())
                 }
             }
-            state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 5.dp.toPx(), center = map(it)) }
-            state.position?.let { drawCircle(Color.Cyan, radius = 6.dp.toPx(), center = map(it)) }
+            state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 4.dp.toPx(), center = map(it)) }
+            state.pendingOpening?.let { drawCircle(Color(0xFF81C784), radius = 5.dp.toPx(), center = map(it)) }
+            state.position?.let { drawCircle(Color.Cyan, radius = 5.dp.toPx(), center = map(it)) }
         }
     }
 }
