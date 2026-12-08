@@ -75,7 +75,9 @@ class ArScanner(
     private var floorY: Float? = null
     private var haveFloorPlane = false
     private var ceilingDetectedY: Float? = null
-    private var ceilingManualY: Float? = null
+    /** Von Hand gemessene oder eingegebene Deckenhöhe über dem Boden. */
+    @Volatile
+    private var ceilingManualHeight: Float? = null
 
     private val pendingCorner = AtomicReference<CornerMode?>(null)
     private val measureCeiling = AtomicBoolean(false)
@@ -131,6 +133,12 @@ class ArScanner(
     }
 
     /** Misst die Deckenhöhe, indem das Fadenkreuz auf die Decke zeigt. */
+    /** Deckenhöhe über dem Boden in Metern von Hand setzen. */
+    fun setCeilingHeight(heightM: Float) {
+        ceilingManualHeight = heightM
+        onHint("Deckenhöhe gesetzt: %.2f m".format(heightM))
+    }
+
     fun requestMeasureCeiling() {
         measureCeiling.set(true)
     }
@@ -200,7 +208,7 @@ class ArScanner(
         }
     }
 
-    private fun ceilingY(): Float? = ceilingManualY ?: ceilingDetectedY
+    private fun ceilingY(): Float? = ceilingManualHeight?.let { h -> floorY?.plus(h) } ?: ceilingDetectedY
 
     private fun updateFloorHeight(planes: Collection<Plane>, cameraY: Float) {
         val floors = planes.filter {
@@ -268,7 +276,7 @@ class ArScanner(
         }
         val y = hit?.hitPose?.ty()
         if (y != null && (y - floor) in MIN_CEILING_M..MAX_CEILING_M) {
-            ceilingManualY = y
+            ceilingManualHeight = y - floor
             onHint("Deckenhöhe gemessen: %.2f m".format(y - floor))
         } else {
             onHint("Decke nicht erkannt – Fadenkreuz auf eine Deckenfläche richten und erneut tippen.")

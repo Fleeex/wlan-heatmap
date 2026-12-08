@@ -13,6 +13,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.unit.dp
 import app.wlanheatmap.ScanUiState
 import app.wlanheatmap.model.Vec2
+import app.wlanheatmap.plan.RoomPolygon
 import kotlin.math.max
 import kotlin.math.min
 
@@ -44,8 +45,15 @@ fun MiniPlan(state: ScanUiState, modifier: Modifier = Modifier) {
                 drawLine(Color.White, map(it.a), map(it.b), strokeWidth = 5.dp.toPx(), cap = StrokeCap.Round)
             }
             // Noch nicht abgeschlossener Raum: Ecken verbinden
-            state.corners.zipWithNext().forEach { (a, b) ->
-                drawLine(Color(0xFFFF9800), map(a), map(b), strokeWidth = 2.dp.toPx())
+            // Vorschau, wie der Raum bei "Fertig" übernommen wird (Reihenfolge repariert, rechtwinklig)
+            if (state.corners.size >= 3) {
+                RoomPolygon.fromCorners(state.corners).forEach {
+                    drawLine(Color(0xFFFF9800), map(it.a), map(it.b), strokeWidth = 2.dp.toPx())
+                }
+            } else {
+                state.corners.zipWithNext().forEach { (a, b) ->
+                    drawLine(Color(0xFFFF9800), map(a), map(b), strokeWidth = 2.dp.toPx())
+                }
             }
             state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 5.dp.toPx(), center = map(it)) }
             state.position?.let { drawCircle(Color.Cyan, radius = 6.dp.toPx(), center = map(it)) }

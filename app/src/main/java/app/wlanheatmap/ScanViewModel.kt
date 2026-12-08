@@ -10,6 +10,7 @@ import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.model.WifiSample
 import app.wlanheatmap.plan.FloorPlanBuilder
+import app.wlanheatmap.plan.RoomPolygon
 import app.wlanheatmap.plan.WallEvidence
 import app.wlanheatmap.wifi.WifiSampler
 import kotlinx.coroutines.Dispatchers
@@ -157,9 +158,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         _state.update {
             val c = it.corners
             if (c.size < 2) return@update it
-            val edges = c.zipWithNext { a, b -> Wall(a, b) } +
-                if (c.size >= 3) listOf(Wall(c.last(), c.first())) else emptyList()
-            val walls = FloorPlanBuilder.refine(edges)
+            val walls = RoomPolygon.fromCorners(c)
             it.copy(
                 manualWalls = it.manualWalls + walls,
                 corners = emptyList(),

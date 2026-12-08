@@ -12,7 +12,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -51,6 +55,7 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
     val lifecycleOwner = LocalLifecycleOwner.current
     var mode by remember { mutableStateOf(CornerMode.FLOOR) }
     var details by remember { mutableStateOf(false) }
+    var showHeightDialog by remember { mutableStateOf(false) }
     val scanner = remember {
         ArScanner(
             activity = activity,
@@ -134,11 +139,19 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                         },
                         style = MaterialTheme.typography.bodySmall,
                     )
-                    OutlinedButton(onClick = { scanner.requestMeasureCeiling() }, enabled = state.tracking) {
-                        Text("Deckenhöhe messen")
-                    }
                 }
             }
+        }
+
+        if (showHeightDialog) {
+            CeilingHeightDialog(
+                initial = if (state.floorY != null && state.ceilingY != null) state.ceilingY - state.floorY else 2.5f,
+                onConfirm = {
+                    scanner.setCeilingHeight(it)
+                    showHeightDialog = false
+                },
+                onDismiss = { showHeightDialog = false },
+            )
         }
 
         // Oben rechts: Live-Karte
@@ -174,6 +187,27 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                         )
                         Text("Ecken: ${state.corners.size}", style = MaterialTheme.typography.labelLarge)
                     }
+                    if (mode == CornerMode.CEILING) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                "Decke: " + if (state.floorY != null && state.ceilingY != null) {
+                                    "%.2f m".format(state.ceilingY - state.floorY)
+                                } else {
+                                    "unbekannt"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedButton(onClick = { scanner.requestMeasureCeiling() }, enabled = state.tracking) {
+                                Text("Messen")
+                            }
+                            TextButton(onClick = { showHeightDialog = true }) { Text("Eingeben") }
+                        }
+                    }
                     Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             onClick = { scanner.requestCorner(mode) },
@@ -191,6 +225,30 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
             }
         }
     }
+}
+
+@Composable
+private fun CeilingHeightDialog(initial: Float, onConfirm: (Float) -> Unit, onDismiss: () -> Unit) {
+    var text by remember { mutableStateOf("%.2f".format(initial).replace('.', ',')) }
+    val value = text.replace(',', '.').toFloatOrNull()
+    val valid = value != null && value in 1.8f..6f
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Deckenhöhe") },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Höhe über dem Boden (m)") },
+                singleLine = true,
+                isError = !valid,
+                supportingText = { if (!valid) Text("1,80 bis 6,00 m") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            )
+        },
+        confirmButton = { TextButton(onClick = { value?.let(onConfirm) }, enabled = valid) { Text("Übernehmen") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 /** Fadenkreuz mit dunkler Kontur, damit es auf hellen und dunklen Wänden erkennbar bleibt. */
