@@ -9,6 +9,11 @@ on:
 permissions:
   contents: write
 
+# Nur ein Build gleichzeitig pro Branch; ein neuer Push bricht den alten ab.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,12 +26,17 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
+      - name: KI-Modell aus dem Cache
+        id: model-cache
+        uses: actions/cache@v4
+        with:
+          path: app/src/main/assets/segformer_ade_b0.onnx
+          key: model-${{ hashFiles('scripts/fetch_model.sh') }}
       - name: KI-Modell laden
+        if: steps.model-cache.outputs.cache-hit != 'true'
         run: ./scripts/fetch_model.sh
-      - name: Unit-Tests
-        run: gradle testDebugUnitTest
-      - name: Debug-APK bauen
-        run: gradle assembleDebug
+      - name: Tests und Debug-APK
+        run: gradle testDebugUnitTest assembleDebug
       - name: versionCode der APK prüfen
         run: |
           aapt2=$(ls $ANDROID_HOME/build-tools/*/aapt2 | sort -V | tail -1)
@@ -48,8 +58,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cp app/build/outputs/apk/debug/app-debug.apk wlan-heatmap-debug.apk
-          gh release delete latest --yes --cleanup-tag || true
-          gh release create latest wlan-heatmap-debug.apk \
-            --title "Aktueller Debug-Build" \
-            --notes "build=${{ github.run_number }} commit=${{ github.sha }}. Automatisch gebauter Test-Build." \
-            --target ${{ github.sha }}
+          notes="build=${{ github.run_number }} commit=${{ github.sha }}. Automatisch gebauter Test-Build."
+          # Tag auf den neuen Commit setzen und das Release an Ort und Stelle aktualisieren –
+          # kein Löschen, damit Apps in der Zwischenzeit nie "kein Release" sehen.
+          git tag -f latest
+          git push -f origin refs/tags/latest
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest wlan-heatmap-debug.apk --clobber
+            gh release edit latest --notes "$notes"
+          else
+            gh release create latest wlan-heatmap-debug.apk --title "Aktueller Debug-Build" --notes "$notes"
+          fi

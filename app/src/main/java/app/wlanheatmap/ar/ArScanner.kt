@@ -47,11 +47,20 @@ data class FrameInfo(
 class ArScanner(
     private val activity: Activity,
     private val evidence: WallEvidence,
-    private val segmenter: SegmentationRunner?,
     private val onFrame: (FrameInfo) -> Unit,
     private val onCorner: (Vec2?) -> Unit,
     private val onHint: (String?) -> Unit,
 ) : GLSurfaceView.Renderer {
+
+    /** Wird nachträglich gesetzt, sobald das KI-Modell im Hintergrund geladen ist. */
+    @Volatile
+    var segmenter: SegmentationRunner? = null
+        set(value) {
+            if (closed) value?.close() else field = value
+        }
+
+    @Volatile
+    private var closed = false
 
     private var session: Session? = null
     private var installRequested = false
@@ -110,6 +119,7 @@ class ArScanner(
     }
 
     fun close() {
+        closed = true
         session?.close()
         session = null
         segmenter?.close()

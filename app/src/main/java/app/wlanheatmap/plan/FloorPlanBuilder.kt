@@ -2,7 +2,6 @@ package app.wlanheatmap.plan
 
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
-import java.util.Random
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -13,40 +12,20 @@ import kotlin.math.min
 import kotlin.math.sin
 
 /**
- * Wandübernahme in den Grundriss:
- *  1. [fitLines]: RANSAC-Linienerkennung auf Wandpunkten aus der Tiefenkamera
- *  2. [refine]: Rechtwinkel-Snap, Zusammenführen von Doppelungen, Ecken schließen
+ * Wandübernahme in den Grundriss: Wände aus der Wanddichte ([WallDensityExtractor]),
+ * danach [refine] – Rechtwinkel-Snap, Zusammenführen von Doppelungen, Ecken schließen.
  */
 object FloorPlanBuilder {
-    private const val INLIER_M = 0.05f
-    private const val INLIER_NN_M = 0.08f
-    private const val MIN_INLIERS = 20
-    private const val MIN_WALL_M = 0.6f
-    private const val GAP_M = 0.3f
-    private const val MAX_LINES = 40
-    private const val TRIALS = 200
     private const val SNAP_RAD = 15.0 * PI / 180.0
     private const val PARALLEL_SIN = 0.07f // ~4°
     private const val MERGE_OFFSET_M = 0.12f
     private const val MERGE_GAP_M = 0.5f
     private const val CORNER_M = 0.4f
-    private const val MIN_POINTS_FOR_DEPTH = 150
-
-    /** Mit genug Tiefenpunkten: Linien aus der Punktwolke, sonst die ARCore-Wandebenen. */
-    fun build(points: List<Vec2>, planeHints: List<Wall>, nnPoints: List<Vec2> = emptyList()): List<Wall> {
-        val all = points + nnPoints
-        val raw = if (all.size >= MIN_POINTS_FOR_DEPTH) {
-            // KI-Kantenpunkte sind ungenauer als Tiefenpunkte -> etwas größere Toleranz.
-            fitLines(all, inlierM = if (nnPoints.isEmpty()) INLIER_M else INLIER_NN_M)
-        } else {
-            planeHints.filter { length(it) >= 0.8f }
-        }
-        return refine(raw)
-    }
+    private const val MIN_EVIDENCE_CELLS = 150
 
     /** Wände aus der Wanddichte; ohne genug Messungen dienen die ARCore-Wandebenen als Ersatz. */
     fun buildFromEvidence(snapshot: EvidenceSnapshot?, planeHints: List<Wall>): List<Wall> {
-        val raw = if (snapshot != null && snapshot.hitCells >= MIN_POINTS_FOR_DEPTH) {
+        val raw = if (snapshot != null && snapshot.hitCells >= MIN_EVIDENCE_CELLS) {
             WallDensityExtractor.extract(snapshot)
         } else {
             planeHints.filter { length(it) >= 0.8f }
@@ -61,90 +40,7 @@ object FloorPlanBuilder {
         return closeCorners(merged).filter { length(it) >= 0.5f }
     }
 
-    // ---------- 1. RANSAC ----------
-
-    fun fitLines(points: List<Vec2>, seed: Long = 42, inlierM: Float = INLIER_M): List<Wall> {
-        val rnd = Random(seed)
-        var rest = points
-        val out = ArrayList<Wall>()
-        for (line in 0 until MAX_LINES) {
-            val n = rest.size
-            if (n < MIN_INLIERS) break
-
-            var bestCount = 0
-            var bx = 0f; var by = 0f; var bnx = 0f; var bny = 0f
-            for (t in 0 until TRIALS) {
-                val p = rest[rnd.nextInt(n)]
-                val q = rest[rnd.nextInt(n)]
-                val d = hypot(q.x - p.x, q.y - p.y)
-                if (d < 0.5f || d > 4f) continue
-                val nx = -(q.y - p.y) / d
-                val ny = (q.x - p.x) / d
-                var count = 0
-                for (r in rest) {
-                    if (abs((r.x - p.x) * nx + (r.y - p.y) * ny) < inlierM) count++
-                }
-                if (count > bestCount) {
-                    bestCount = count; bx = p.x; by = p.y; bnx = nx; bny = ny
-                }
-            }
-            if (bestCount < MIN_INLIERS) break
-
-            // Inlier einsammeln, per Least-Squares verfeinern, noch einmal einsammeln.
-            var inMask = BooleanArray(n) { abs((rest[it].x - bx) * bnx + (rest[it].y - by) * bny) < inlierM }
-            var inliers = rest.filterIndexed { i, _ -> inMask[i] }
-            val (mx, my, ux, uy) = fitLine(inliers)
-            val nx = -uy
-            val ny = ux
-            inMask = BooleanArray(n) { abs((rest[it].x - mx) * nx + (rest[it].y - my) * ny) < inlierM * 1.2f }
-            inliers = rest.filterIndexed { i, _ -> inMask[i] }
-            if (inliers.size < MIN_INLIERS) break
-
-            out += segmentsAlong(inliers, mx, my, ux, uy)
-            rest = rest.filterIndexed { i, _ -> !inMask[i] }
-        }
-        return out
-    }
-
-    private data class Line(val mx: Float, val my: Float, val ux: Float, val uy: Float)
-
-    /** Total-Least-Squares-Gerade durch die Punkte. */
-    private fun fitLine(pts: List<Vec2>): Line {
-        var mx = 0.0; var my = 0.0
-        for (p in pts) { mx += p.x; my += p.y }
-        mx /= pts.size; my /= pts.size
-        var sxx = 0.0; var syy = 0.0; var sxy = 0.0
-        for (p in pts) {
-            val dx = p.x - mx; val dy = p.y - my
-            sxx += dx * dx; syy += dy * dy; sxy += dx * dy
-        }
-        val theta = 0.5 * atan2(2 * sxy, sxx - syy)
-        return Line(mx.toFloat(), my.toFloat(), cos(theta).toFloat(), sin(theta).toFloat())
-    }
-
-    /** Teilt die Inlier entlang der Geraden an Lücken und liefert Strecken ab [MIN_WALL_M]. */
-    private fun segmentsAlong(pts: List<Vec2>, mx: Float, my: Float, ux: Float, uy: Float): List<Wall> {
-        val ts = pts.map { (it.x - mx) * ux + (it.y - my) * uy }.sorted()
-        val result = ArrayList<Wall>()
-        var start = ts.first()
-        var prev = start
-        fun flush(end: Float) {
-            if (end - start >= MIN_WALL_M) {
-                result += Wall(Vec2(mx + ux * start, my + uy * start), Vec2(mx + ux * end, my + uy * end))
-            }
-        }
-        for (t in ts) {
-            if (t - prev > GAP_M) {
-                flush(prev)
-                start = t
-            }
-            prev = t
-        }
-        flush(prev)
-        return result
-    }
-
-    // ---------- 2. Nachbearbeitung ----------
+    // ---------- Nachbearbeitung ----------
 
     /** Wände nahe der Hauptachsen des Gebäudes werden exakt auf diese Achsen gedreht. */
     fun snapToDominantAxes(walls: List<Wall>): List<Wall> {

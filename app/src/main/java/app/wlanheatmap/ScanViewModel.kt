@@ -59,17 +59,35 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Mindestabstand zwischen zwei Messpunkten in Metern. */
     private val sampleSpacingM = 0.5f
 
+    private var lastWifiAtMs = 0L
+    private var lastUiAtMs = 0L
+    private var wifiReading: app.wlanheatmap.wifi.WifiReading? = null
+
     /** Wird pro AR-Frame (GL-Thread) aufgerufen. */
     fun onFrame(frame: FrameInfo) {
         val pos = frame.position
         if (!frame.tracking || pos == null) {
+            if (!_state.value.tracking) return
             _state.update { it.copy(tracking = false, depthActive = frame.depthActive, nnActive = frame.nnActive) }
             return
         }
         planeWalls = frame.planeWalls
-        val reading = wifi.read()
+        val now = System.currentTimeMillis()
+        // Android aktualisiert den RSSI ohnehin nur etwa sekündlich – öfter abfragen bringt nichts.
+        if (now - lastWifiAtMs >= WIFI_INTERVAL_MS) {
+            lastWifiAtMs = now
+            wifiReading = wifi.read()
+        }
+        val reading = wifiReading
         val last = _state.value.samples.lastOrNull()
         val moved = last == null || hypot(pos.x - last.pos.x, pos.y - last.pos.y) >= sampleSpacingM
+        val sampleNow = moved && reading != null
+        // UI nur ~10×/s neu zeichnen, außer es kommt ein Messpunkt dazu.
+        if (!sampleNow && _state.value.tracking && now - lastUiAtMs < UI_INTERVAL_MS) {
+            schedulePlanUpdate()
+            return
+        }
+        lastUiAtMs = now
         _state.update {
             it.copy(
                 tracking = true,
@@ -80,7 +98,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 position = pos,
                 rssiDbm = reading?.rssiDbm ?: it.rssiDbm,
                 ssid = reading?.ssid ?: it.ssid,
-                samples = if (moved && reading != null) {
+                samples = if (sampleNow && reading != null) {
                     it.samples + WifiSample(pos, reading.rssiDbm, reading.linkSpeedMbps)
                 } else {
                     it.samples
@@ -144,6 +162,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(arError = message) }
     }
 
+    private companion object {
+        const val WIFI_INTERVAL_MS = 1000L
+        const val UI_INTERVAL_MS = 100L
+    }
+
     fun reset() {
         evidence.clear()
         planeWalls = emptyList()
@@ -163,8 +186,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             evidenceCellM = evidence.cellM,
             evidence = evidence.exportCells(),
         )
-        val dir = getApplication<Application>().getExternalFilesDir(null)
-            ?: getApplication<Application>().filesDir
+        val app = getApplication<Application>()
+        val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, "scans").apply { mkdirs() }
         return File(dir, "scan-${export.createdAtMs}.json").also {
             it.writeText(json.encodeToString(export))
         }

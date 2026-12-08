@@ -21,6 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,7 +55,6 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
         ArScanner(
             activity = activity,
             evidence = vm.evidence,
-            segmenter = SegmentationRunner.create(activity),
             onFrame = { vm.onFrame(it) },
             onCorner = { vm.addCorner(it) },
             onHint = { vm.setHint(it) },
@@ -67,6 +69,11 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
             setWillNotDraw(false)
         }
+    }
+
+    // KI-Modell (~15 MB) im Hintergrund laden, damit der Start nicht ruckelt.
+    LaunchedEffect(scanner) {
+        scanner.segmenter = withContext(Dispatchers.Default) { SegmentationRunner.create(activity.applicationContext) }
     }
 
     DisposableEffect(lifecycleOwner) {

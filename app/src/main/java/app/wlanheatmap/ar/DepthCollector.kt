@@ -21,6 +21,10 @@ object DepthCollector {
     private const val HIT_WEIGHT = 1f
     private const val FREE_WEIGHT = 0.3f
 
+    // Nur vom GL-Thread benutzt: wiederverwendete Puffer statt Allokation pro Bild/Pixel.
+    private var scratch = FloatArray(0)
+    private val m = FloatArray(16)
+
     /** @return true, wenn ein Tiefenbild verarbeitet wurde. */
     fun collect(
         frame: Frame,
@@ -60,9 +64,10 @@ object DepthCollector {
             val cy = intr.principalPoint[1] * h / dims[1]
             val pose = camera.pose
 
-            val out = FloatArray(2 * w * h)
+            if (scratch.size < 2 * w * h) scratch = FloatArray(2 * w * h)
+            val out = scratch
             var n = 0
-            val local = FloatArray(3)
+            pose.toMatrix(m, 0) // spaltenweise 4x4: Kamera -> Welt
             for (v in 0 until h) {
                 for (u in 0 until w) {
                     val mm = dBuf.get(v * dRow + u * dPix).toInt() and 0xFFFF
@@ -72,19 +77,21 @@ object DepthCollector {
                     val c = cBuf.get(v * cRow + u * cPix).toInt() and 0xFF
                     if (c < MIN_CONFIDENCE) continue
                     // Kamerakoordinaten (OpenGL: +X rechts, +Y oben, -Z nach vorn)
-                    local[0] = (u - cx) / fx * d
-                    local[1] = -(v - cy) / fy * d
-                    local[2] = -d
-                    val world = pose.transformPoint(local)
-                    val height = world[1] - floorY
+                    val lx = (u - cx) / fx * d
+                    val ly = -(v - cy) / fy * d
+                    val lz = -d
+                    val wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13]
+                    val height = wy - floorY
                     if (height < MIN_HEIGHT_M || height > MAX_HEIGHT_M) continue
+                    val wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12]
+                    val wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14]
                     // Möbel (laut KI) sind keine Wand.
                     if (segmentation != null) {
-                        val cls = segmentation.classAt(world[0], world[1], world[2])
+                        val cls = segmentation.classAt(wx, wy, wz)
                         if (cls != null && Seg.isFurniture(cls)) continue
                     }
-                    out[2 * n] = world[0]
-                    out[2 * n + 1] = world[2]
+                    out[2 * n] = wx
+                    out[2 * n + 1] = wz
                     n++
                 }
             }

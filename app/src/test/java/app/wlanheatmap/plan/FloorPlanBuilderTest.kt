@@ -14,50 +14,6 @@ import org.junit.Test
 
 class FloorPlanBuilderTest {
 
-    private fun rectanglePoints(w: Float, h: Float, rotDeg: Double, noise: Double): List<Vec2> {
-        val rnd = Random(1)
-        val rot = rotDeg * PI / 180
-        val corners = listOf(0f to 0f, w to 0f, w to h, 0f to h)
-        val pts = ArrayList<Vec2>()
-        for (i in corners.indices) {
-            val (ax, ay) = corners[i]
-            val (bx, by) = corners[(i + 1) % 4]
-            val len = hypot(bx - ax, by - ay)
-            var t = 0f
-            while (t <= len) {
-                val x = ax + (bx - ax) * t / len + (rnd.nextGaussian() * noise).toFloat()
-                val y = ay + (by - ay) * t / len + (rnd.nextGaussian() * noise).toFloat()
-                pts += Vec2(
-                    (x * cos(rot) - y * sin(rot)).toFloat(),
-                    (x * sin(rot) + y * cos(rot)).toFloat(),
-                )
-                t += 0.05f
-            }
-        }
-        return pts
-    }
-
-    @Test
-    fun rectangleBecomesFourSquareWalls() {
-        val walls = FloorPlanBuilder.build(rectanglePoints(4f, 3f, 20.0, 0.01), emptyList())
-        assertEquals(4, walls.size)
-        val total = walls.sumOf { FloorPlanBuilder.length(it).toDouble() }
-        assertTrue("Gesamtlänge $total", total in 13.0..15.0)
-
-        val first = walls[0]
-        val l0 = FloorPlanBuilder.length(first)
-        val ux = (first.b.x - first.a.x) / l0
-        val uy = (first.b.y - first.a.y) / l0
-        for (w in walls) {
-            val l = FloorPlanBuilder.length(w)
-            val vx = (w.b.x - w.a.x) / l
-            val vy = (w.b.y - w.a.y) / l
-            val parallel = abs(ux * vy - uy * vx) < 0.02f
-            val perpendicular = abs(ux * vx + uy * vy) < 0.02f
-            assertTrue("Wand nicht achsparallel", parallel || perpendicular)
-        }
-    }
-
     @Test
     fun overlappingCollinearWallsAreMerged() {
         val merged = FloorPlanBuilder.mergeCollinear(

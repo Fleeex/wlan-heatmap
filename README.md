@@ -22,7 +22,8 @@ Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstell
 
 1. App starten, Kamera- und Standortberechtigung erteilen (Android verlangt Standort für WLAN-Infos).
 2. Tab **Scan**: Handy aufrecht halten, langsam durch alle Räume gehen und dabei die Wände filmen.
-3. Tab **Heatmap**: Ergebnis ansehen. Dunkle Linien = Wände, weiße Punkte = Messpunkte.
+3. Tab **Heatmap**: Ergebnis ansehen. Dunkle Linien = Wände, weiße Punkte = Messpunkte, blauer Punkt = eigene Position. Mit zwei Fingern zoomen/verschieben, Antippen zeigt den geschätzten dBm-Wert an der Stelle. Farblegende oben rechts, Maßstab unten links.
+4. **Speichern & teilen**: legt den Scan als JSON ab (inkl. Rohdaten der Wanderkennung) und öffnet das Teilen-Menü.
 
 ## Updates
 
