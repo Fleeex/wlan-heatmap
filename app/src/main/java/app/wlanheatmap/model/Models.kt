@@ -57,6 +57,8 @@ data class ScanExport(
     /** Laufweg (alle 20 cm ein Punkt) – zeigt Drift und abgedeckte Bereiche. */
     val path: List<Vec2> = emptyList(),
     val diagnostics: ScanDiagnostics? = null,
+    val openings: List<Opening> = emptyList(),
+    val rooms: List<Room> = emptyList(),
 )
 
 @Serializable
@@ -71,4 +73,5 @@ data class ScanDiagnostics(
     val wifiProblem: String?,
     val wifiReadsOk: Int,
     val wifiReadsFailed: Int,
+    val floorDetected: Boolean = false,
 )

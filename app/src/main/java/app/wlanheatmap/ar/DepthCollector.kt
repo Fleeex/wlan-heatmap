@@ -16,8 +16,12 @@ object DepthCollector {
     private const val MIN_DEPTH_M = 0.3f
     private const val MAX_DEPTH_M = 5f
     private const val MIN_CONFIDENCE = 130 // 0..255
-    private const val MIN_HEIGHT_M = 0.8f
-    private const val MAX_HEIGHT_M = 2.2f
+    // Wandband über dem Boden. Unten: über Tischen, Sofas, Betten. Oben: deutlich unter der Decke –
+    // in zwei echten Scans lag die Decke nur ~2,0 m über dem erkannten Boden, ihre Punkte landeten als
+    // "Wand" mitten im Raum. Bei bekannter Decke endet das Band 25 cm darunter.
+    private const val MIN_HEIGHT_M = 1.0f
+    private const val MAX_HEIGHT_M = 1.9f
+    private const val CEILING_MARGIN_M = 0.25f
     private const val HIT_WEIGHT = 1f
     private const val FREE_WEIGHT = 0.3f
 
@@ -34,7 +38,10 @@ object DepthCollector {
         floorY: Float,
         evidence: WallEvidence,
         segmentation: SegSnapshot? = null,
+        ceilingY: Float? = null,
     ): Boolean {
+        val maxHeight = ceilingY?.let { minOf(MAX_HEIGHT_M, it - floorY - CEILING_MARGIN_M) } ?: MAX_HEIGHT_M
+        if (maxHeight <= MIN_HEIGHT_M) return false
         val depth = try {
             frame.acquireRawDepthImage16Bits()
         } catch (_: NotYetAvailableException) {
@@ -90,20 +97,28 @@ object DepthCollector {
                     val lz = -d
                     val wy = m[1] * lx + m[5] * ly + m[9] * lz + m[13]
                     val height = wy - floorY
-                    if (height < MIN_HEIGHT_M || height > MAX_HEIGHT_M) continue
+                    if (height < MIN_HEIGHT_M || height > maxHeight) continue
                     val wx = m[0] * lx + m[4] * ly + m[8] * lz + m[12]
                     val wz = m[2] * lx + m[6] * ly + m[10] * lz + m[14]
                     // Möbel (laut KI) sind keine Wand.
                     if (segmentation != null) {
                         val cls = segmentation.classAt(wx, wy, wz)
-                        if (cls != null && Seg.isFurniture(cls)) continue
-                        if (cls == Seg.DOOR || cls == Seg.WINDOW) {
-                            val o = if (cls == Seg.DOOR) doorBuf else windowBuf
-                            val k = if (cls == Seg.DOOR) nDoor++ else nWindow++
-                            if (2 * k + 1 < o.size) {
-                                o[2 * k] = wx
-                                o[2 * k + 1] = wz
+                        if (cls != null && (Seg.isFurniture(cls) || cls == Seg.CEILING || cls == Seg.FLOOR)) continue
+                        if (cls == Seg.DOOR && 2 * nDoor + 1 < doorBuf.size) {
+                            doorBuf[2 * nDoor] = wx
+                            doorBuf[2 * nDoor + 1] = wz
+                            nDoor++
+                        }
+                        if (cls == Seg.WINDOW) {
+                            // Durch Glas misst die Kamera, was dahinter liegt: kein Wandtreffer, sondern ein
+                            // Strahl, der durch die Wand geht. Wo sich viele solche Strahlen in einer Wand
+                            // bündeln, liegt das Fenster.
+                            if (2 * nWindow + 1 < windowBuf.size) {
+                                windowBuf[2 * nWindow] = wx
+                                windowBuf[2 * nWindow + 1] = wz
+                                nWindow++
                             }
+                            continue
                         }
                     }
                     out[2 * n] = wx
@@ -113,7 +128,7 @@ object DepthCollector {
             }
             evidence.addPoints(out, n, pose.tx(), pose.tz(), HIT_WEIGHT, FREE_WEIGHT)
             if (nDoor > 0) evidence.addOpeningPoints(doorBuf, minOf(nDoor, doorBuf.size / 2), isDoor = true)
-            if (nWindow > 0) evidence.addOpeningPoints(windowBuf, minOf(nWindow, windowBuf.size / 2), isDoor = false)
+            if (nWindow > 0) evidence.addOpeningRays(windowBuf, nWindow, pose.tx(), pose.tz(), isDoor = false)
             return true
         } finally {
             depth.close()

@@ -98,6 +98,44 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         version++
     }
 
+    /**
+     * Strahlen von der Kamera zu Punkten hinter einer Öffnung (z. B. durch Fensterglas gemessen):
+     * Öffnungs-Hinweise werden entlang des ganzen Strahls eingetragen. Wo die Strahlen eine Wand
+     * kreuzen, bündeln sie sich – dort findet [OpeningDetector] das Fenster.
+     */
+    @Synchronized
+    fun addOpeningRays(xz: FloatArray, count: Int, camX: Float, camZ: Float, isDoor: Boolean, maxRays: Int = 200, weight: Float = 1f) {
+        if (count <= 0) return
+        val target = if (isDoor) door else window
+        val stride = max(1, count / maxRays)
+        var p = 0
+        while (p < count) {
+            val dx = xz[2 * p] - camX
+            val dz = xz[2 * p + 1] - camZ
+            val dist = hypot(dx, dz)
+            if (dist > 0.6f) {
+                val ux = dx / dist
+                val uz = dz / dist
+                var d = 0.5f
+                var lastI = -1
+                var lastJ = -1
+                while (d < dist) {
+                    val i = index(camX + ux * d)
+                    val j = index(camZ + uz * d)
+                    if ((i != lastI || j != lastJ) && i in 0 until size && j in 0 until size) {
+                        target[j * size + i] += weight * stride
+                        touch(i, j)
+                    }
+                    lastI = i
+                    lastJ = j
+                    d += cellM * 0.8f
+                }
+            }
+            p += stride
+        }
+        version++
+    }
+
     /** Lädt gespeicherte Zellen (z. B. aus einem Projekt) und rechnet sie mit [transform] in dieses Raster um. */
     @Synchronized
     fun importCells(cells: List<EvidenceCell>, transform: app.wlanheatmap.model.Transform2) {

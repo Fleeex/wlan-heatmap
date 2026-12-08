@@ -186,7 +186,7 @@ class ArScanner(
             val fy = floorY
             if (fy != null) {
                 if (depthSupported && frameCount++ % 3 == 0) {
-                    depthActive = DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot)
+                    depthActive = DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot, ceilingY())
                 }
                 segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), evidence)
             }

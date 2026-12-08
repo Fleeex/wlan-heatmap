@@ -591,7 +591,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 wifiProblem = s.wifiProblem,
                 wifiReadsOk = wifiOk,
                 wifiReadsFailed = wifiFailed,
+                floorDetected = s.floorDetected,
             ),
+            openings = s.openings,
+            rooms = s.rooms,
         )
         val app = getApplication<Application>()
         val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, "scans").apply { mkdirs() }
