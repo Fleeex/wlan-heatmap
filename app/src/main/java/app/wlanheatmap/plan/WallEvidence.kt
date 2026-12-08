@@ -16,6 +16,9 @@ data class EvidenceCell(
     /** Treffer, die die KI als Tür bzw. Fenster eingestuft hat. */
     val door: Float = 0f,
     val window: Float = 0f,
+    /** KI-Beobachtungen „Möbel“ bzw. „Wand“ (über die Zeit gesammelt, mit KI-Konfidenz gewichtet). */
+    val furniture: Float = 0f,
+    val wallSem: Float = 0f,
 )
 
 /** Kopie des belegten Ausschnitts der Karte. Zelle (i, j) hat den Mittelpunkt originX + (i+0.5)*cellM. */
@@ -30,6 +33,8 @@ class EvidenceSnapshot(
     val hitCells: Int,
     val door: FloatArray = FloatArray(w * h),
     val window: FloatArray = FloatArray(w * h),
+    val furniture: FloatArray = FloatArray(w * h),
+    val wallSem: FloatArray = FloatArray(w * h),
 )
 
 /**
@@ -43,6 +48,8 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
     private val free = FloatArray(size * size)
     private val door = FloatArray(size * size)
     private val window = FloatArray(size * size)
+    private val furniture = FloatArray(size * size)
+    private val wallSem = FloatArray(size * size)
     private val half = size / 2
     private var minI = Int.MAX_VALUE
     private var maxI = -1
@@ -68,18 +75,56 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         hitWeight: Float,
         freeWeight: Float,
         maxRays: Int = 300,
+        weights: FloatArray? = null,
+        sigmas: FloatArray? = null,
     ) {
         if (count <= 0) return
         val stride = max(1, count / maxRays)
         for (p in 0 until count) {
             val px = xz[2 * p]
             val pz = xz[2 * p + 1]
-            val i = index(px)
-            val j = index(pz)
+            val wgt = weights?.get(p) ?: 1f
+            val sigma = sigmas?.get(p) ?: 0f
+            if (sigma > cellM) {
+                // Unsicherheit liegt vor allem in Blickrichtung: Treffer entlang des Strahls verteilen (−σ, 0, +σ)
+                val dx = px - camX
+                val dz = pz - camZ
+                val dist = hypot(dx, dz)
+                if (dist > 1e-3f) {
+                    val ux = dx / dist * sigma
+                    val uz = dz / dist * sigma
+                    addHit(px - ux, pz - uz, hitWeight * wgt * 0.25f)
+                    addHit(px + ux, pz + uz, hitWeight * wgt * 0.25f)
+                    addHit(px, pz, hitWeight * wgt * 0.5f)
+                } else {
+                    addHit(px, pz, hitWeight * wgt)
+                }
+            } else {
+                addHit(px, pz, hitWeight * wgt)
+            }
+            if (freeWeight > 0f && p % stride == 0) carve(camX, camZ, px, pz, freeWeight * stride * wgt, 2 * sigma)
+        }
+        version++
+    }
+
+    private fun addHit(x: Float, z: Float, w: Float) {
+        val i = index(x)
+        val j = index(z)
+        if (i !in 0 until size || j !in 0 until size) return
+        hits[j * size + i] += w
+        touch(i, j)
+    }
+
+    /** KI-Einstufung eines Wandpunkts über die Zeit sammeln: [isFurniture] = Möbel, sonst Wand. */
+    @Synchronized
+    fun addSemantic(xz: FloatArray, weights: FloatArray, count: Int, isFurniture: Boolean) {
+        val target = if (isFurniture) furniture else wallSem
+        for (p in 0 until count) {
+            val i = index(xz[2 * p])
+            val j = index(xz[2 * p + 1])
             if (i !in 0 until size || j !in 0 until size) continue
-            hits[j * size + i] += hitWeight
+            target[j * size + i] += weights[p]
             touch(i, j)
-            if (freeWeight > 0f && p % stride == 0) carve(camX, camZ, px, pz, freeWeight * stride)
         }
         version++
     }
@@ -149,16 +194,18 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
             free[k] += c.free
             door[k] += c.door
             window[k] += c.window
+            furniture[k] += c.furniture
+            wallSem[k] += c.wallSem
             touch(i, j)
         }
         version++
     }
 
-    private fun carve(cx: Float, cz: Float, px: Float, pz: Float, weight: Float) {
+    private fun carve(cx: Float, cz: Float, px: Float, pz: Float, weight: Float, extraMargin: Float = 0f) {
         val dx = px - cx
         val dz = pz - cz
         val dist = hypot(dx, dz)
-        val stopAt = dist - (CARVE_MARGIN_M + 0.05f * dist)
+        val stopAt = dist - max(CARVE_MARGIN_M + 0.05f * dist, extraMargin)
         if (stopAt <= CARVE_START_M) return
         val ux = dx / dist
         val uz = dz / dist
@@ -198,7 +245,11 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         val freeCopy = FloatArray(w * h)
         val doorCopy = FloatArray(w * h)
         val windowCopy = FloatArray(w * h)
+        val furnCopy = FloatArray(w * h)
+        val semCopy = FloatArray(w * h)
         for (j in 0 until h) {
+            System.arraycopy(furniture, (j0 + j) * size + i0, furnCopy, j * w, w)
+            System.arraycopy(wallSem, (j0 + j) * size + i0, semCopy, j * w, w)
             System.arraycopy(hits, (j0 + j) * size + i0, hitsCopy, j * w, w)
             System.arraycopy(free, (j0 + j) * size + i0, freeCopy, j * w, w)
             System.arraycopy(door, (j0 + j) * size + i0, doorCopy, j * w, w)
@@ -208,6 +259,7 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         for (v in hitsCopy) if (v >= 0.5f) cells++
         return EvidenceSnapshot(
             w, h, hitsCopy, freeCopy, (i0 - half) * cellM, (j0 - half) * cellM, cellM, cells, doorCopy, windowCopy,
+            furnCopy, semCopy,
         )
     }
 
@@ -220,7 +272,7 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         for (j in minJ..maxJ) {
             for (i in minI..maxI) {
                 val k = j * size + i
-                if (hits[k] >= 0.5f || door[k] > 0f || window[k] > 0f) {
+                if (hits[k] >= 0.5f || door[k] > 0f || window[k] > 0f || furniture[k] > 0f) {
                     val p = transform.apply(app.wlanheatmap.model.Vec2((i - half + 0.5f) * cellM, (j - half + 0.5f) * cellM))
                     out += EvidenceCell(
                         x = r(p.x),
@@ -229,6 +281,8 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
                         free = r(free[k]),
                         door = r(door[k]),
                         window = r(window[k]),
+                        furniture = r(furniture[k]),
+                        wallSem = r(wallSem[k]),
                     )
                 }
             }
@@ -242,6 +296,8 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         free.fill(0f)
         door.fill(0f)
         window.fill(0f)
+        furniture.fill(0f)
+        wallSem.fill(0f)
         minI = Int.MAX_VALUE; maxI = -1; minJ = Int.MAX_VALUE; maxJ = -1
         version++
     }

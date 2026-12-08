@@ -49,9 +49,16 @@ object WallDensityExtractor {
     /** Geglättete Wanddichte samt Schwelle, ab der eine Zelle als Wand zählt. Null ohne Messungen. */
     fun densityMap(s: EvidenceSnapshot): DensityMap? {
         val n = s.w * s.h
+        // Wandwert = Treffer × Wandwahrscheinlichkeit (Beta-Posterior aus Treffern und Durchgängen)
+        //            × (1 − Möbelanteil laut über die Zeit gesammelter KI-Einstufung)
         val score = FloatArray(n) {
             val h = s.hits[it]
-            if (h <= 0f) 0f else h * h / (h + FREE_LAMBDA * s.free[it])
+            if (h <= 0f) {
+                0f
+            } else {
+                h * DepthModel.occupancy(h, s.free[it], FREE_LAMBDA) *
+                    (1f - DepthModel.furnitureShare(s.furniture[it], s.wallSem[it]))
+            }
         }
         val density = blur(score, s.w, s.h)
 

@@ -20,6 +20,7 @@ object OpeningDetector {
     private const val GAP_M = 0.15f
     private const val MIN_VOTES = 2f
     private const val MIN_SHARE = 0.25f
+    private const val DOOR_SHARE = 0.4f
     private const val SNAP_M = 0.5f
     private const val MAX_WIDTH_M = 4f
     private const val ON_WALL_M = 0.25f
@@ -49,6 +50,7 @@ object OpeningDetector {
         while (t <= len - TRIM_M) {
             var open = 0f
             var all = 0f
+            var sem = 0f
             var o = -BAND_M
             while (o <= BAND_M) {
                 val x = w.a.x + ux * t - uz * o
@@ -59,10 +61,18 @@ object OpeningDetector {
                     val k = j * s.w + i
                     open += src[k]
                     all += s.hits[k]
+                    sem += s.wallSem[k]
                 }
                 o += step
             }
-            if (open >= MIN_VOTES && open >= MIN_SHARE * all) marks += t
+            // Tür: Anteil „Tür“ unter allen KI-Einstufungen an dieser Wandstelle (über die Zeit gesammelt).
+            // Fenster: durchs Glas gehende Strahlen gegenüber den Wandtreffern.
+            val ok = if (type == OpeningType.DOOR && sem > 0f) {
+                open >= MIN_VOTES && open >= DOOR_SHARE * (open + sem)
+            } else {
+                open >= MIN_VOTES && open >= MIN_SHARE * all
+            }
+            if (ok) marks += t
             t += step
         }
         val range = if (type == OpeningType.DOOR) DOOR_WIDTH else WINDOW_WIDTH

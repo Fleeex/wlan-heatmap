@@ -50,6 +50,8 @@ import app.wlanheatmap.Tool
 import app.wlanheatmap.model.PlanMath
 import app.wlanheatmap.ar.ArScanner
 import app.wlanheatmap.ar.CornerMode
+import app.wlanheatmap.ar.DepthCollector
+import androidx.compose.ui.graphics.asImageBitmap
 import app.wlanheatmap.nn.SegmentationRunner
 
 @Composable
@@ -57,6 +59,9 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
     val activity = LocalContext.current as Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     var details by remember { mutableStateOf(false) }
+    var debugView by remember { mutableStateOf(false) }
+    var debugBitmap by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var depthStats by remember { mutableStateOf("") }
     var showHeightDialog by remember { mutableStateOf(false) }
     val scanner = remember {
         ArScanner(
@@ -114,6 +119,30 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
 
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { glView }, modifier = Modifier.fillMaxSize())
+        // Debug-Ansicht: was die KI im Bild erkennt (grau Wand, braun Boden, hellblau Decke,
+        // türkis Fenster, grün Tür, rot Möbel) und wie viele Tiefenpunkte als Wand zählen
+        LaunchedEffect(debugView) {
+            scanner.segmenter?.debugEnabled = debugView
+            while (debugView) {
+                scanner.segmenter?.debugMask?.let { m ->
+                    debugBitmap = android.graphics.Bitmap.createBitmap(m.pixels, m.w, m.h, android.graphics.Bitmap.Config.ARGB_8888)
+                        .asImageBitmap()
+                }
+                depthStats = "Wandpunkte ${DepthCollector.lastWallPoints} · schräg ${DepthCollector.lastRejectedNormal} · Höhe ${DepthCollector.lastRejectedHeight}"
+                kotlinx.coroutines.delay(400)
+            }
+            debugBitmap = null
+        }
+        if (debugView) {
+            debugBitmap?.let {
+                androidx.compose.foundation.Image(
+                    bitmap = it,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = androidx.compose.ui.layout.ContentScale.FillBounds,
+                )
+            }
+        }
         Crosshair(Modifier.fillMaxSize())
 
         // Oben links: eine Statuszeile, Details nur auf Tipp
@@ -135,6 +164,14 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                     style = MaterialTheme.typography.labelLarge,
                 )
                 if (details) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Switch(checked = debugView, onCheckedChange = { debugView = it })
+                        Text(" KI-/Tiefen-Ansicht", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (debugView) {
+                        Text(depthStats, style = MaterialTheme.typography.bodySmall)
+                        Text("grau Wand · braun Boden · hellblau Decke · türkis Fenster · grün Tür · rot Möbel", style = MaterialTheme.typography.labelSmall)
+                    }
                     Text(
                         state.wifiProblem?.let { "WLAN: $it" }
                             ?: "WLAN: ${state.ssid ?: "–"} · ${state.rssiDbm?.let { "$it dBm" } ?: "–"} · ${state.samples.size} Messpunkte",

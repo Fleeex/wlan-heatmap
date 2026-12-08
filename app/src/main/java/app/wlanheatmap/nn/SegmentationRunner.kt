@@ -17,6 +17,7 @@ import java.nio.FloatBuffer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
+import kotlin.math.exp
 
 /** Letztes Segmentierungsergebnis samt Kameraansicht, um Weltpunkte nachträglich zu klassifizieren. */
 class SegSnapshot(
@@ -24,14 +25,25 @@ class SegSnapshot(
     private val w: Int,
     private val h: Int,
     private val viewProj: DoubleArray,
+    /** Softmax-Wahrscheinlichkeit der gewählten Klasse je Pixel, 0..255. */
+    private val probs: ByteArray? = null,
 ) {
-    /** Klasse an einem Weltpunkt; null, wenn der Punkt außerhalb des damaligen Blickfelds liegt. */
-    fun classAt(x: Float, y: Float, z: Float): Int? {
-        val p = Mat4.projectToNdc(viewProj, x.toDouble(), y.toDouble(), z.toDouble()) ?: return null
-        if (abs(p[0]) > 1.0 || abs(p[1]) > 1.0) return null
+    /** Pixelindex eines Weltpunkts; -1, wenn er außerhalb des damaligen Blickfelds liegt. */
+    fun indexAt(x: Float, y: Float, z: Float): Int {
+        val p = Mat4.projectToNdc(viewProj, x.toDouble(), y.toDouble(), z.toDouble()) ?: return -1
+        if (abs(p[0]) > 1.0 || abs(p[1]) > 1.0) return -1
         val gx = ((p[0] + 1) / 2 * w).toInt().coerceIn(0, w - 1)
         val gy = ((1 - p[1]) / 2 * h).toInt().coerceIn(0, h - 1)
-        return classes[gy * w + gx].toInt()
+        return gy * w + gx
+    }
+
+    fun classAtIndex(i: Int) = classes[i].toInt() and 0xFF
+    fun probAtIndex(i: Int) = if (probs == null) 1f else (probs[i].toInt() and 0xFF) / 255f
+
+    /** Klasse an einem Weltpunkt; null, wenn der Punkt außerhalb des damaligen Blickfelds liegt. */
+    fun classAt(x: Float, y: Float, z: Float): Int? {
+        val i = indexAt(x, y, z)
+        return if (i < 0) null else classAtIndex(i)
     }
 }
 
@@ -51,6 +63,28 @@ class SegmentationRunner private constructor(
     @Volatile
     var active = false
         private set
+
+    /** Debug-Ansicht: eingefärbte KI-Klassen des letzten Bilds (nur wenn [debugEnabled]). */
+    class DebugMask(val pixels: IntArray, val w: Int, val h: Int)
+
+    @Volatile
+    var debugEnabled = false
+
+    @Volatile
+    var debugMask: DebugMask? = null
+        private set
+
+    private fun colorize(classes: ByteArray) = IntArray(classes.size) { i ->
+        when (val c = classes[i].toInt() and 0xFF) {
+            Seg.WALL, Seg.BUILDING -> 0x99B0BEC5.toInt()
+            Seg.FLOOR -> 0x998D6E63.toInt()
+            Seg.CEILING -> 0x9981D4FA.toInt()
+            Seg.WINDOW -> 0xCC00E5FF.toInt()
+            Seg.DOOR -> 0xCC76FF03.toInt()
+            Seg.CURTAIN -> 0x99CE93D8.toInt()
+            else -> if (Seg.isFurniture(c)) 0xCCFF5252.toInt() else 0x33000000
+        }
+    }
 
     private val busy = AtomicBoolean(false)
     private val executor = Executors.newSingleThreadExecutor()
@@ -164,6 +198,7 @@ class SegmentationRunner private constructor(
                 val logits = out.floatBuffer
                 val plane = w * h
                 val classes = ByteArray(plane)
+                val probs = ByteArray(plane)
                 for (i in 0 until plane) {
                     var best = 0
                     var bestV = -Float.MAX_VALUE
@@ -174,9 +209,14 @@ class SegmentationRunner private constructor(
                             best = k
                         }
                     }
+                    // Softmax-Wahrscheinlichkeit der besten Klasse = 1 / Σ exp(l_k − l_best)
+                    var sum = 0.0
+                    for (k in 0 until classCount) sum += exp((logits.get(k * plane + i) - bestV).toDouble())
                     classes[i] = best.toByte()
+                    probs[i] = (255.0 / sum).toInt().coerceIn(0, 255).toByte()
                 }
-                snapshot = SegSnapshot(classes, w, h, viewProj)
+                snapshot = SegSnapshot(classes, w, h, viewProj, probs)
+                if (debugEnabled) debugMask = DebugMask(colorize(classes), w, h)
                 active = true
                 addEdgePoints(classes, w, h, viewProj, floorY, ceilingY, evidence, camX, camZ)
             }

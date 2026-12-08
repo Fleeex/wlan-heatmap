@@ -29,7 +29,7 @@ object BoundaryExtractor {
     private const val MIN_WALL_VOTES = 2
 
     fun extract(classes: ByteArray, w: Int, h: Int): List<EdgePoint> {
-        fun at(x: Int, y: Int): Int = if (x in 0 until w && y in 0 until h) classes[y * w + x].toInt() else -1
+        fun at(x: Int, y: Int): Int = if (x in 0 until w && y in 0 until h) classes[y * w + x].toInt() and 0xFF else -1
 
         val out = ArrayList<EdgePoint>()
         for (x in 0 until w) {
