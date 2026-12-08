@@ -11,7 +11,8 @@ Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstell
    - Mit **ARCore Depth** (wenn das Gerät es kann) werden Tiefenpunkte in Wandhöhe (0,8–2,2 m über dem Boden) in eine Draufsicht-Karte eingetragen (`ar/DepthCollector.kt`, `plan/OccupancyGrid.kt`).
    - Darauf läuft eine RANSAC-Linienerkennung, danach **Rechtwinkel-Glättung** (Hauptachsen des Gebäudes), **Zusammenführen** doppelter/kollinearer Wände und **Ecken schließen** (`plan/FloorPlanBuilder.kt`).
    - Ohne Tiefensensor dienen die erkannten vertikalen ARCore-Ebenen als Ersatz (`ar/WallExtractor.kt`).
-   - **Manuell nachhelfen:** Fadenkreuz auf eine Wandecke richten → „Ecke setzen“ → am Ende „Abschließen“. Die Ecken werden zu einem rechtwinkligen Raum geglättet.
+   - Zusätzlich läuft ein **KI-Modell** (SegFormer-B0 auf ADE20K, ONNX Runtime) auf dem Kamerabild (`nn/`): Es erkennt Wand, Boden, Decke und Möbel. Die Kante Boden↔Wand bzw. Decke↔Wand wird als Strahl mit der bekannten Boden-/Deckenebene geschnitten und liefert Wandpunkte – auch ohne Tiefensensor. Verdeckte Wandfüße (Möbel davor) erzeugen keine Punkte, und Tiefenpunkte auf Möbeln werden verworfen.
+   - **Manuell nachhelfen:** Fadenkreuz auf eine **Boden- oder Deckenecke** richten (Umschalter) → „Ecke setzen“ → am Ende „Abschließen“. Der Strahl durch das Fadenkreuz wird mit der Boden- bzw. Deckenebene geschnitten; die Deckenhöhe wird automatisch erkannt oder über „Deckenhöhe“ (auf die Decke zeigen) gemessen. Die Ecken werden zu einem rechtwinkligen Raum geglättet.
 3. **Messung:** Alle 0,5 m Bewegung wird RSSI (dBm) und Linkgeschwindigkeit des verbundenen WLANs gespeichert (`wifi/WifiSampler.kt`).
 4. **Heatmap:** Die Messpunkte werden per Inverse-Distance-Weighting interpoliert und rot → gelb → grün über den Grundriss gelegt (`heatmap/Heatmap.kt`).
 5. **Export:** Scan als JSON speichern (Messpunkte + Wände).
@@ -32,6 +33,10 @@ Technik: Die CI vergibt `versionCode = GITHUB_RUN_NUMBER` und schreibt `build=<N
 
 - Android 8.0+ (minSdk 26), Gerät mit [ARCore-Unterstützung](https://developers.google.com/ar/devices)
 - Android Studio (aktuelle Version), JDK 17
+
+## KI-Modell
+
+Das Modell (`segformer_ade_b0.onnx`, ~15 MB) liegt nicht im Repo, sondern wird per `scripts/fetch_model.sh` geladen (die CI macht das automatisch). Ohne Modell läuft die App weiter, nur ohne KI-Erkennung. Quelle: [Xenova/segformer-b0-finetuned-ade-512-512](https://huggingface.co/Xenova/segformer-b0-finetuned-ade-512-512), abgeleitet von NVIDIAs SegFormer – dessen Lizenz erlaubt nach meinem Kenntnisstand nur nicht-kommerzielle Nutzung; vor einer Veröffentlichung prüfen.
 
 ## Bauen
 
