@@ -19,6 +19,9 @@ import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.model.WifiSample
 import app.wlanheatmap.plan.AlignResult
+import app.wlanheatmap.plan.CornerPeak
+import app.wlanheatmap.plan.EdgeEvidence
+import app.wlanheatmap.vision.VisionPipeline
 import app.wlanheatmap.plan.AlignmentSolver
 import app.wlanheatmap.plan.FloorPlanBuilder
 import app.wlanheatmap.plan.OpeningDetector
@@ -97,7 +100,7 @@ data class ScanUiState(
     val pendingCeilingHeight: Float? = null,
     val lastSavedMs: Long = 0L,
     /** Ecken-Kandidaten aus der Kanten-Triangulation (Sitzungs-Koordinaten). */
-    val edgePeaks: List<app.wlanheatmap.plan.CornerPeak> = emptyList(),
+    val edgePeaks: List<CornerPeak> = emptyList(),
 ) {
     val manualWalls: List<Wall> get() = rooms.flatMap { it.walls }
     val totalAreaM2: Float get() = rooms.sumOf { it.areaM2.toDouble() }.toFloat()
@@ -114,8 +117,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     val evidence = WallEvidence()
 
     /** Triangulierte senkrechte Kanten und zusätzliche Bildauswertung (Kanten, KI-Tiefe, Stereo). */
-    val edges = app.wlanheatmap.plan.EdgeEvidence()
-    val vision = app.wlanheatmap.vision.VisionPipeline(evidence, edges)
+    val edges = EdgeEvidence()
+    val vision = VisionPipeline(evidence, edges)
 
     private var project: Project
     private var floorIndex = 0
