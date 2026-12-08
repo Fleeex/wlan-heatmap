@@ -44,6 +44,16 @@ object FloorPlanBuilder {
         return refine(raw)
     }
 
+    /** Wände aus der Wanddichte; ohne genug Messungen dienen die ARCore-Wandebenen als Ersatz. */
+    fun buildFromEvidence(snapshot: EvidenceSnapshot?, planeHints: List<Wall>): List<Wall> {
+        val raw = if (snapshot != null && snapshot.hitCells >= MIN_POINTS_FOR_DEPTH) {
+            WallDensityExtractor.extract(snapshot)
+        } else {
+            planeHints.filter { length(it) >= 0.8f }
+        }
+        return refine(raw)
+    }
+
     fun refine(walls: List<Wall>): List<Wall> {
         if (walls.isEmpty()) return walls
         val snapped = snapToDominantAxes(walls)

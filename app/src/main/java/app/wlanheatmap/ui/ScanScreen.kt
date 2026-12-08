@@ -51,8 +51,7 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
     val scanner = remember {
         ArScanner(
             activity = activity,
-            depthGrid = vm.grid,
-            nnGrid = vm.nnGrid,
+            evidence = vm.evidence,
             segmenter = SegmentationRunner.create(activity),
             onFrame = { vm.onFrame(it) },
             onCorner = { vm.addCorner(it) },

@@ -2,7 +2,7 @@ package app.wlanheatmap.ar
 
 import app.wlanheatmap.nn.Seg
 import app.wlanheatmap.nn.SegSnapshot
-import app.wlanheatmap.plan.OccupancyGrid
+import app.wlanheatmap.plan.WallEvidence
 import com.google.ar.core.Camera
 import com.google.ar.core.Frame
 import com.google.ar.core.exceptions.NotYetAvailableException
@@ -18,13 +18,15 @@ object DepthCollector {
     private const val MIN_CONFIDENCE = 130 // 0..255
     private const val MIN_HEIGHT_M = 0.8f
     private const val MAX_HEIGHT_M = 2.2f
+    private const val HIT_WEIGHT = 1f
+    private const val FREE_WEIGHT = 0.3f
 
     /** @return true, wenn ein Tiefenbild verarbeitet wurde. */
     fun collect(
         frame: Frame,
         camera: Camera,
         floorY: Float,
-        grid: OccupancyGrid,
+        evidence: WallEvidence,
         segmentation: SegSnapshot? = null,
     ): Boolean {
         val depth = try {
@@ -86,7 +88,7 @@ object DepthCollector {
                     n++
                 }
             }
-            grid.addBatch(out, n)
+            evidence.addPoints(out, n, pose.tx(), pose.tz(), HIT_WEIGHT, FREE_WEIGHT)
             return true
         } finally {
             depth.close()

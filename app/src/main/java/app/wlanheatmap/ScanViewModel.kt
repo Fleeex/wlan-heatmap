@@ -9,7 +9,7 @@ import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.model.WifiSample
 import app.wlanheatmap.plan.FloorPlanBuilder
-import app.wlanheatmap.plan.OccupancyGrid
+import app.wlanheatmap.plan.WallEvidence
 import app.wlanheatmap.wifi.WifiSampler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -44,15 +44,12 @@ data class ScanUiState(
 
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val wifi = WifiSampler(app)
-    private val json = Json { prettyPrint = true }
+    private val json = Json { prettyPrint = false }
     private val _state = MutableStateFlow(ScanUiState())
     val state: StateFlow<ScanUiState> = _state
 
-    /** Wandpunkte aus dem Tiefenbild; wird vom ArScanner befüllt. */
-    val grid = OccupancyGrid()
-
-    /** Wandpunkte aus der KI-Segmentierung (gröberes Raster, da ungenauer). */
-    val nnGrid = OccupancyGrid(0.08f)
+    /** Kumulierte Wandbeweise aus Tiefenbild und KI; wird vom ArScanner befüllt. */
+    val evidence = WallEvidence()
 
     private var planeWalls: List<Wall> = emptyList()
     private var planJob: Job? = null
@@ -97,13 +94,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private fun schedulePlanUpdate() {
         val now = System.currentTimeMillis()
         if (planJob?.isActive == true || now - lastPlanAtMs < 1500) return
-        val version = grid.version + nnGrid.version
+        val version = evidence.version
         if (version == lastPlanVersion && planeWalls.isEmpty()) return
         lastPlanAtMs = now
         lastPlanVersion = version
         val hints = planeWalls
         planJob = viewModelScope.launch(Dispatchers.Default) {
-            val walls = FloorPlanBuilder.build(grid.points(minHits = 3), hints, nnGrid.points(minHits = 2))
+            val walls = FloorPlanBuilder.buildFromEvidence(evidence.snapshot(), hints)
             _state.update { it.copy(walls = walls) }
         }
     }
@@ -148,8 +145,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun reset() {
-        grid.clear()
-        nnGrid.clear()
+        evidence.clear()
         planeWalls = emptyList()
         lastPlanVersion = -1
         _state.value = ScanUiState()
@@ -158,7 +154,15 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Speichert den Scan als JSON im app-eigenen Ordner und gibt die Datei zurück. */
     fun save(): File {
         val s = _state.value
-        val export = ScanExport(s.ssid, System.currentTimeMillis(), s.samples, s.walls, s.manualWalls)
+        val export = ScanExport(
+            ssid = s.ssid,
+            createdAtMs = System.currentTimeMillis(),
+            samples = s.samples,
+            walls = s.walls,
+            manualWalls = s.manualWalls,
+            evidenceCellM = evidence.cellM,
+            evidence = evidence.exportCells(),
+        )
         val dir = getApplication<Application>().getExternalFilesDir(null)
             ?: getApplication<Application>().filesDir
         return File(dir, "scan-${export.createdAtMs}.json").also {

@@ -1,0 +1,161 @@
+package app.wlanheatmap.plan
+
+import kotlinx.serialization.Serializable
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
+
+/** Eine Rasterzelle für den Export: Treffer (Wandhinweise) und Durchgänge (freier Raum). */
+@Serializable
+data class EvidenceCell(val x: Float, val z: Float, val hits: Float, val free: Float)
+
+/** Kopie des belegten Ausschnitts der Karte. Zelle (i, j) hat den Mittelpunkt originX + (i+0.5)*cellM. */
+class EvidenceSnapshot(
+    val w: Int,
+    val h: Int,
+    val hits: FloatArray,
+    val free: FloatArray,
+    val originX: Float,
+    val originZ: Float,
+    val cellM: Float,
+    val hitCells: Int,
+)
+
+/**
+ * Kumulierte Wandbeweise in der Draufsicht: pro Zelle die gewichtete Zahl der Treffer
+ * (Tiefen- und KI-Kantenpunkte) und die Zahl der Strahlen, die ungehindert hindurchgingen.
+ * Daraus entsteht die Wanddichte, auf der [WallDensityExtractor] die Wände sucht.
+ * Dichtes Raster über ±20 m um den Startpunkt; Zugriffe sind thread-sicher.
+ */
+class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
+    private val hits = FloatArray(size * size)
+    private val free = FloatArray(size * size)
+    private val half = size / 2
+    private var minI = Int.MAX_VALUE
+    private var maxI = -1
+    private var minJ = Int.MAX_VALUE
+    private var maxJ = -1
+
+    @Volatile
+    var version = 0
+        private set
+
+    private fun index(v: Float) = floor(v / cellM).toInt() + half
+
+    /**
+     * Trägt [count] Treffer ein ([xz] = Paare x, z). Entlang des Strahls von der Kamera
+     * ([camX], [camZ]) zum Treffer wird freier Raum vermerkt (nicht für jeden Punkt, höchstens [maxRays]).
+     */
+    @Synchronized
+    fun addPoints(
+        xz: FloatArray,
+        count: Int,
+        camX: Float,
+        camZ: Float,
+        hitWeight: Float,
+        freeWeight: Float,
+        maxRays: Int = 300,
+    ) {
+        if (count <= 0) return
+        val stride = max(1, count / maxRays)
+        for (p in 0 until count) {
+            val px = xz[2 * p]
+            val pz = xz[2 * p + 1]
+            val i = index(px)
+            val j = index(pz)
+            if (i !in 0 until size || j !in 0 until size) continue
+            hits[j * size + i] += hitWeight
+            touch(i, j)
+            if (freeWeight > 0f && p % stride == 0) carve(camX, camZ, px, pz, freeWeight * stride)
+        }
+        version++
+    }
+
+    private fun carve(cx: Float, cz: Float, px: Float, pz: Float, weight: Float) {
+        val dx = px - cx
+        val dz = pz - cz
+        val dist = hypot(dx, dz)
+        val stopAt = dist - CARVE_MARGIN_M
+        if (stopAt <= CARVE_START_M) return
+        val ux = dx / dist
+        val uz = dz / dist
+        var d = CARVE_START_M
+        var lastI = -1
+        var lastJ = -1
+        while (d < stopAt) {
+            val i = index(cx + ux * d)
+            val j = index(cz + uz * d)
+            if ((i != lastI || j != lastJ) && i in 0 until size && j in 0 until size) {
+                free[j * size + i] += weight
+                touch(i, j)
+            }
+            lastI = i
+            lastJ = j
+            d += cellM * 0.8f
+        }
+    }
+
+    private fun touch(i: Int, j: Int) {
+        if (i < minI) minI = i
+        if (i > maxI) maxI = i
+        if (j < minJ) minJ = j
+        if (j > maxJ) maxJ = j
+    }
+
+    @Synchronized
+    fun snapshot(): EvidenceSnapshot? {
+        if (maxI < 0) return null
+        val i0 = max(0, minI - MARGIN)
+        val i1 = min(size - 1, maxI + MARGIN)
+        val j0 = max(0, minJ - MARGIN)
+        val j1 = min(size - 1, maxJ + MARGIN)
+        val w = i1 - i0 + 1
+        val h = j1 - j0 + 1
+        val hitsCopy = FloatArray(w * h)
+        val freeCopy = FloatArray(w * h)
+        for (j in 0 until h) {
+            System.arraycopy(hits, (j0 + j) * size + i0, hitsCopy, j * w, w)
+            System.arraycopy(free, (j0 + j) * size + i0, freeCopy, j * w, w)
+        }
+        var cells = 0
+        for (v in hitsCopy) if (v >= 0.5f) cells++
+        return EvidenceSnapshot(w, h, hitsCopy, freeCopy, (i0 - half) * cellM, (j0 - half) * cellM, cellM, cells)
+    }
+
+    /** Alle Zellen mit Treffern, in Weltkoordinaten – zum Nachrechnen und Abstimmen außerhalb der App. */
+    @Synchronized
+    fun exportCells(): List<EvidenceCell> {
+        if (maxI < 0) return emptyList()
+        val out = ArrayList<EvidenceCell>()
+        fun r(v: Float) = Math.round(v * 100f) / 100f
+        for (j in minJ..maxJ) {
+            for (i in minI..maxI) {
+                val k = j * size + i
+                if (hits[k] >= 0.5f) {
+                    out += EvidenceCell(
+                        x = r((i - half + 0.5f) * cellM),
+                        z = r((j - half + 0.5f) * cellM),
+                        hits = r(hits[k]),
+                        free = r(free[k]),
+                    )
+                }
+            }
+        }
+        return out
+    }
+
+    @Synchronized
+    fun clear() {
+        hits.fill(0f)
+        free.fill(0f)
+        minI = Int.MAX_VALUE; maxI = -1; minJ = Int.MAX_VALUE; maxJ = -1
+        version++
+    }
+
+    private companion object {
+        const val CARVE_START_M = 0.2f
+        const val CARVE_MARGIN_M = 0.15f
+        const val MARGIN = 3
+    }
+}

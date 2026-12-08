@@ -8,10 +8,11 @@ Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstell
 
 1. **Tracking:** [ARCore](https://developers.google.com/ar) kombiniert Kamerabild und IMU (Gyroskop + Beschleunigung) zu einer Positions- und Orientierungsschätzung des Handys in Metern.
 2. **Grundriss:**
-   - Mit **ARCore Depth** (wenn das Gerät es kann) werden Tiefenpunkte in Wandhöhe (0,8–2,2 m über dem Boden) in eine Draufsicht-Karte eingetragen (`ar/DepthCollector.kt`, `plan/OccupancyGrid.kt`).
-   - Darauf läuft eine RANSAC-Linienerkennung, danach **Rechtwinkel-Glättung** (Hauptachsen des Gebäudes), **Zusammenführen** doppelter/kollinearer Wände und **Ecken schließen** (`plan/FloorPlanBuilder.kt`).
-   - Ohne Tiefensensor dienen die erkannten vertikalen ARCore-Ebenen als Ersatz (`ar/WallExtractor.kt`).
-   - Zusätzlich läuft ein **KI-Modell** (SegFormer-B0 auf ADE20K, ONNX Runtime) auf dem Kamerabild (`nn/`): Es erkennt Wand, Boden, Decke und Möbel. Die Kante Boden↔Wand bzw. Decke↔Wand wird als Strahl mit der bekannten Boden-/Deckenebene geschnitten und liefert Wandpunkte – auch ohne Tiefensensor. Verdeckte Wandfüße (Möbel davor) erzeugen keine Punkte, und Tiefenpunkte auf Möbeln werden verworfen.
+   - Alle Messungen fließen in **eine kumulierte Wanddichte** (`plan/WallEvidence.kt`): Tiefenpunkte in Wandhöhe (0,8–2,2 m) und die Kanten Boden↔Wand bzw. Decke↔Wand aus dem KI-Modell erhöhen die Wandwahrscheinlichkeit ihrer Zelle; Strahlen, die ungehindert hindurchgehen (Kamera → Treffer), senken sie wieder (Geister, Möbelfehler).
+   - Aus der geglätteten Dichte (`plan/WallDensityExtractor.kt`) holt eine Hough-Transformation die stärksten Kämme; jede Wand wird per gewichteter Ausgleichsgerade **auf das Dichtemaximum** gelegt, ihre Länge ergibt sich aus dem Bereich, in dem die Dichte hoch bleibt.
+   - Danach **Rechtwinkel-Glättung**, **Zusammenführen** doppelter Wände und **Ecken schließen** (`plan/FloorPlanBuilder.kt`). Ohne Messungen dienen die erkannten ARCore-Wandebenen als Ersatz (`ar/WallExtractor.kt`).
+   - Das KI-Modell (SegFormer-B0 auf ADE20K, ONNX Runtime, `nn/`) erkennt Wand, Boden, Decke und Möbel; verdeckte Wandfüße erzeugen keine Punkte, Tiefenpunkte auf Möbeln werden verworfen.
+   - **Rohdaten-Export:** „Speichern“ schreibt die Wandbeweise (Treffer/freier Raum je Zelle) mit in die JSON-Datei, damit Gewichte und Schwellen offline abgestimmt werden können.
    - **Manuell nachhelfen:** Fadenkreuz auf eine **Boden- oder Deckenecke** richten (Umschalter) → „Ecke setzen“ → am Ende „Abschließen“. Der Strahl durch das Fadenkreuz wird mit der Boden- bzw. Deckenebene geschnitten; die Deckenhöhe wird automatisch erkannt oder über „Deckenhöhe“ (auf die Decke zeigen) gemessen. Die Ecken werden zu einem rechtwinkligen Raum geglättet.
 3. **Messung:** Alle 0,5 m Bewegung wird RSSI (dBm) und Linkgeschwindigkeit des verbundenen WLANs gespeichert (`wifi/WifiSampler.kt`).
 4. **Heatmap:** Die Messpunkte werden per Inverse-Distance-Weighting interpoliert und rot → gelb → grün über den Grundriss gelegt (`heatmap/Heatmap.kt`).

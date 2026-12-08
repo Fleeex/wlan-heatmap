@@ -1,5 +1,6 @@
 package app.wlanheatmap.model
 
+import app.wlanheatmap.plan.EvidenceCell
 import kotlinx.serialization.Serializable
 
 /** Punkt auf dem Grundriss in Metern (Draufsicht: x = ARCore-X, y = ARCore-Z). */
@@ -26,4 +27,7 @@ data class ScanExport(
     val samples: List<WifiSample>,
     val walls: List<Wall>,
     val manualWalls: List<Wall> = emptyList(),
+    /** Rohe Wandbeweise (Treffer/freier Raum je Zelle) zum Nachrechnen und Abstimmen. */
+    val evidenceCellM: Float? = null,
+    val evidence: List<EvidenceCell> = emptyList(),
 )

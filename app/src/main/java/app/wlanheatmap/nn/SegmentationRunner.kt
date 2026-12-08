@@ -7,7 +7,7 @@ import android.content.Context
 import android.os.SystemClock
 import android.util.Log
 import app.wlanheatmap.plan.Mat4
-import app.wlanheatmap.plan.OccupancyGrid
+import app.wlanheatmap.plan.WallEvidence
 import app.wlanheatmap.plan.ViewRays
 import com.google.ar.core.Camera
 import com.google.ar.core.Coordinates2d
@@ -64,7 +64,7 @@ class SegmentationRunner private constructor(
         viewH: Int,
         floorY: Float?,
         ceilingY: Float?,
-        grid: OccupancyGrid,
+        evidence: WallEvidence,
     ) {
         val now = SystemClock.elapsedRealtime()
         if (viewW <= 0 || viewH <= 0 || busy.get() || now - lastStartMs < MIN_INTERVAL_MS) return
@@ -75,12 +75,14 @@ class SegmentationRunner private constructor(
         camera.getProjectionMatrix(proj, 0, 0.1f, 100f)
         camera.getViewMatrix(view, 0)
         val viewProj = Mat4.multiply(Mat4.toDouble(proj), Mat4.toDouble(view))
+        val camX = camera.pose.tx()
+        val camZ = camera.pose.tz()
 
         lastStartMs = now
         busy.set(true)
         executor.execute {
             try {
-                infer(input, viewProj, floorY, ceilingY, grid)
+                infer(input, viewProj, floorY, ceilingY, evidence, camX, camZ)
             } catch (e: Exception) {
                 Log.w(TAG, "Segmentierung fehlgeschlagen", e)
             } finally {
@@ -147,7 +149,9 @@ class SegmentationRunner private constructor(
         viewProj: DoubleArray,
         floorY: Float?,
         ceilingY: Float?,
-        grid: OccupancyGrid,
+        evidence: WallEvidence,
+        camX: Float,
+        camZ: Float,
     ) {
         val inputName = session.inputNames.first()
         OnnxTensor.createTensor(env, FloatBuffer.wrap(input), longArrayOf(1, 3, SIZE.toLong(), SIZE.toLong())).use { tensor ->
@@ -174,7 +178,7 @@ class SegmentationRunner private constructor(
                 }
                 snapshot = SegSnapshot(classes, w, h, viewProj)
                 active = true
-                addEdgePoints(classes, w, h, viewProj, floorY, ceilingY, grid)
+                addEdgePoints(classes, w, h, viewProj, floorY, ceilingY, evidence, camX, camZ)
             }
         }
     }
@@ -186,7 +190,9 @@ class SegmentationRunner private constructor(
         viewProj: DoubleArray,
         floorY: Float?,
         ceilingY: Float?,
-        grid: OccupancyGrid,
+        evidence: WallEvidence,
+        camX: Float,
+        camZ: Float,
     ) {
         val rays = ViewRays(viewProj)
         val edges = BoundaryExtractor.extract(classes, w, h)
@@ -200,7 +206,7 @@ class SegmentationRunner private constructor(
             xz[2 * n + 1] = p.y
             n++
         }
-        grid.addBatch(xz, n)
+        evidence.addPoints(xz, n, camX, camZ, EDGE_HIT_WEIGHT, EDGE_FREE_WEIGHT)
     }
 
     companion object {
@@ -210,6 +216,8 @@ class SegmentationRunner private constructor(
         private const val MIN_INTERVAL_MS = 800L
         private const val MIN_RANGE_M = 0.5
         private const val MAX_RANGE_M = 6.0
+        private const val EDGE_HIT_WEIGHT = 0.5f
+        private const val EDGE_FREE_WEIGHT = 0.15f
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
 

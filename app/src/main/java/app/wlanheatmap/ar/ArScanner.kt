@@ -9,7 +9,7 @@ import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.nn.SegmentationRunner
 import app.wlanheatmap.plan.Mat4
-import app.wlanheatmap.plan.OccupancyGrid
+import app.wlanheatmap.plan.WallEvidence
 import app.wlanheatmap.plan.ViewRays
 import com.google.ar.core.ArCoreApk
 import com.google.ar.core.Camera
@@ -41,13 +41,12 @@ data class FrameInfo(
 
 /**
  * Kapselt die ARCore-Session (Kamera + Gyroskop/IMU), rendert das Kamerabild, sammelt Wandpunkte
- * aus dem Tiefenbild ([depthGrid]) und aus der KI-Segmentierung ([nnGrid]).
+ * aus dem Tiefenbild und aus der KI-Segmentierung in [evidence].
  * Alle Callbacks laufen auf dem GL-Thread.
  */
 class ArScanner(
     private val activity: Activity,
-    private val depthGrid: OccupancyGrid,
-    private val nnGrid: OccupancyGrid,
+    private val evidence: WallEvidence,
     private val segmenter: SegmentationRunner?,
     private val onFrame: (FrameInfo) -> Unit,
     private val onCorner: (Vec2?) -> Unit,
@@ -166,9 +165,9 @@ class ArScanner(
             val fy = floorY
             if (fy != null) {
                 if (depthSupported && frameCount++ % 3 == 0) {
-                    depthActive = DepthCollector.collect(frame, camera, fy, depthGrid, segmenter?.snapshot)
+                    depthActive = DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot)
                 }
-                segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), nnGrid)
+                segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), evidence)
             }
 
             pendingCorner.getAndSet(null)?.let { onCorner(cornerFromRay(camera, it)) }
