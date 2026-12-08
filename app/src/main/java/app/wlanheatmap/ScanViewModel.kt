@@ -130,7 +130,16 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             if (c.size < 2) return@update it
             val edges = c.zipWithNext { a, b -> Wall(a, b) } +
                 if (c.size >= 3) listOf(Wall(c.last(), c.first())) else emptyList()
-            it.copy(manualWalls = it.manualWalls + FloorPlanBuilder.refine(edges), corners = emptyList())
+            val walls = FloorPlanBuilder.refine(edges)
+            it.copy(
+                manualWalls = it.manualWalls + walls,
+                corners = emptyList(),
+                hint = if (walls.isEmpty()) {
+                    "Wände zu kurz (unter 0,5 m) – Ecken weiter auseinander setzen."
+                } else {
+                    "Raum übernommen: ${walls.size} Wände – siehe Karte oben rechts."
+                },
+            )
         }
     }
 

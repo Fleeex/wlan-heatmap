@@ -27,6 +27,11 @@ jobs:
         run: gradle testDebugUnitTest
       - name: Debug-APK bauen
         run: gradle assembleDebug
+      - name: Nur 64-Bit-Bibliotheken prüfen
+        run: |
+          libs=$(unzip -l app/build/outputs/apk/debug/app-debug.apk | awk '{print $4}' | grep '^lib/' | cut -d/ -f2 | sort -u)
+          echo "ABIs im APK: $libs"
+          test "$libs" = "arm64-v8a"
       - uses: actions/upload-artifact@v4
         with:
           name: app-debug

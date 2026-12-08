@@ -22,41 +22,59 @@ import app.wlanheatmap.heatmap.Heatmap
 import app.wlanheatmap.model.Vec2
 import kotlin.math.min
 
+/** Zeigt Grundriss und – sobald Messpunkte vorliegen – die WLAN-Heatmap darüber. */
 @Composable
 fun HeatmapScreen(state: ScanUiState, modifier: Modifier = Modifier) {
-    val points = remember(state.samples, state.walls, state.manualWalls) {
+    val points = remember(state.samples, state.walls, state.manualWalls, state.corners) {
         state.samples.map { it.pos } +
-            (state.walls + state.manualWalls).flatMap { listOf(it.a, it.b) }
+            (state.walls + state.manualWalls).flatMap { listOf(it.a, it.b) } +
+            state.corners
     }
     val bounds = remember(points) { Heatmap.boundsOf(points) }
-    if (bounds == null || state.samples.isEmpty()) {
+    if (bounds == null) {
         Box(modifier.fillMaxSize()) {
-            Text("Noch keine Messdaten – im Tab „Scan“ durch die Wohnung gehen.",
-                Modifier.align(Alignment.Center).padding(24.dp))
+            Text(
+                "Noch nichts erfasst – im Tab „Scan“ durch die Wohnung gehen oder Ecken setzen.",
+                Modifier.align(Alignment.Center).padding(24.dp),
+            )
         }
         return
     }
-    val grid = remember(state.samples, bounds) { Heatmap.render(state.samples, bounds) }
-    val bitmap = remember(grid) {
-        Bitmap.createBitmap(grid.pixels, grid.width, grid.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+    val bitmap = remember(state.samples, bounds) {
+        if (state.samples.isEmpty()) {
+            null
+        } else {
+            val grid = Heatmap.render(state.samples, bounds)
+            Bitmap.createBitmap(grid.pixels, grid.width, grid.height, Bitmap.Config.ARGB_8888).asImageBitmap()
+        }
     }
 
-    Canvas(modifier.fillMaxSize().padding(8.dp)) {
-        val scale = min(size.width / bounds.width, size.height / bounds.height)
-        fun map(p: Vec2) = Offset((p.x - bounds.minX) * scale, (p.y - bounds.minY) * scale)
+    Box(modifier.fillMaxSize()) {
+        Canvas(Modifier.fillMaxSize().padding(8.dp)) {
+            val scale = min(size.width / bounds.width, size.height / bounds.height)
+            fun map(p: Vec2) = Offset((p.x - bounds.minX) * scale, (p.y - bounds.minY) * scale)
 
-        drawImage(
-            bitmap,
-            dstOffset = IntOffset.Zero,
-            dstSize = IntSize((bounds.width * scale).toInt(), (bounds.height * scale).toInt()),
-        )
-        state.walls.forEach {
-            drawLine(Color.DarkGray, map(it.a), map(it.b), strokeWidth = 6f, cap = StrokeCap.Round)
+            if (bitmap != null) {
+                drawImage(
+                    bitmap,
+                    dstOffset = IntOffset.Zero,
+                    dstSize = IntSize((bounds.width * scale).toInt(), (bounds.height * scale).toInt()),
+                )
+            }
+            state.walls.forEach {
+                drawLine(Color.DarkGray, map(it.a), map(it.b), strokeWidth = 6f, cap = StrokeCap.Round)
+            }
+            state.manualWalls.forEach {
+                drawLine(Color.Black, map(it.a), map(it.b), strokeWidth = 9f, cap = StrokeCap.Round)
+            }
+            state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 8f, center = map(it)) }
+            state.samples.forEach { drawCircle(Color.White, radius = 4f, center = map(it.pos)) }
         }
-        state.manualWalls.forEach {
-            drawLine(Color.Black, map(it.a), map(it.b), strokeWidth = 9f, cap = StrokeCap.Round)
+        if (state.samples.isEmpty()) {
+            Text(
+                "Noch keine WLAN-Messpunkte – die Heatmap erscheint, sobald Messwerte vorliegen.",
+                Modifier.align(Alignment.BottomCenter).padding(16.dp),
+            )
         }
-        state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 8f, center = map(it)) }
-        state.samples.forEach { drawCircle(Color.White, radius = 4f, center = map(it.pos)) }
     }
 }
