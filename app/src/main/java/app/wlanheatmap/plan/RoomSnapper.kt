@@ -24,7 +24,9 @@ object RoomSnapper {
     private const val RIDGE_RATIO = 1.8f
     private const val SIDE_M = 0.25f
     private const val PRUNE_MAX_M = 0.8f
-    private const val PRUNE_RATIO = 1.5f
+    // Abgestimmt am 2. echten Scan: falsche Ecke hatte eine Wand ohne Kamm (0) bei direktem Kamm 3335,
+    // echte Ecken hatten über beide Wände ≥ 2676 bei direktem Kamm ≤ 845.
+    private const val PRUNE_RATIO = 0.6f
     private const val INSIDE_MARGIN_M = 0.3f
     private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
 
@@ -73,7 +75,7 @@ object RoomSnapper {
 
     /**
      * Entfernt Ecken, die der Scan widerlegt: Wenn die direkte Verbindung der beiden Nachbarecken
-     * auf einem deutlichen Wandkamm liegt, die zwei Wände über die Ecke aber kaum Wanddichte haben,
+     * auf einem deutlichen Wandkamm liegt, eine der zwei Wände über die Ecke aber keinen vergleichbaren Kamm hat,
      * war die Ecke falsch gesetzt (z. B. angepeilt, bevor der Boden erkannt war).
      * Echte Vor- und Rücksprünge (L-Form, Nischen) haben selbst Wanddichte und bleiben erhalten.
      */
@@ -89,8 +91,9 @@ object RoomSnapper {
                 if (distToSegment(c[i], Wall(p, q)) > PRUNE_MAX_M) continue
                 val skip = bestOffset(Wall(p, q), map).second
                 if (skip <= 0f) continue
-                val viaCorner = max(support(Wall(p, c[i]), map), support(Wall(c[i], q), map))
-                if (skip >= PRUNE_RATIO * viaCorner) {
+                // Schwächere der beiden Wände über die Ecke; ohne eigenen Kamm zählt sie als 0
+                val viaCorner = minOf(bestOffset(Wall(p, c[i]), map).second, bestOffset(Wall(c[i], q), map).second)
+                if (viaCorner < PRUNE_RATIO * skip) {
                     c.removeAt(i)
                     changed = true
                     break
@@ -98,12 +101,6 @@ object RoomSnapper {
             }
         }
         return c
-    }
-
-    /** Wanddichte entlang einer Wand: Kammwert, falls vorhanden, sonst die mittlere Dichte direkt auf der Linie. */
-    private fun support(w: Wall, map: DensityMap): Float {
-        val (_, ridge) = bestOffset(w, map)
-        return if (ridge > 0f) ridge else map.meanAlong(w.a.x, w.a.y, w.b.x, w.b.y)
     }
 
     /** Beste Querverschiebung einer Wand; 0, wenn kein deutlicher Kamm in Reichweite ist. */
