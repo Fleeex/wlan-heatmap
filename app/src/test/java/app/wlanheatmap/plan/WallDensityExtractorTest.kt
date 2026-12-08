@@ -60,7 +60,7 @@ class WallDensityExtractorTest {
         val ev = WallEvidence()
         scanRoom(ev, passes = 8, noise = 0.015)
         val walls = FloorPlanBuilder.refine(WallDensityExtractor.extract(ev.snapshot()!!))
-        assertEquals(4, walls.size)
+        assertEquals("Wände: $walls", 4, walls.size)
         for (w in walls) {
             val mid = Vec2((w.a.x + w.b.x) / 2, (w.a.y + w.b.y) / 2)
             assertTrue("Wand ${distanceToRoom(mid)} m neben der Sollkante", distanceToRoom(mid) < 0.08f)
