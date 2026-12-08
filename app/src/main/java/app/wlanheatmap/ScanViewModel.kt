@@ -11,6 +11,8 @@ import app.wlanheatmap.model.Wall
 import app.wlanheatmap.model.WifiSample
 import app.wlanheatmap.plan.FloorPlanBuilder
 import app.wlanheatmap.plan.RoomPolygon
+import app.wlanheatmap.plan.RoomSnapper
+import app.wlanheatmap.plan.WallDensityExtractor
 import app.wlanheatmap.plan.WallEvidence
 import app.wlanheatmap.wifi.WifiSampler
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +39,10 @@ data class ScanUiState(
     val samples: List<WifiSample> = emptyList(),
     /** Automatisch erkannte Wände (Tiefenpunkte bzw. Ebenen, nachbearbeitet). */
     val walls: List<Wall> = emptyList(),
-    /** Per Ecken-Anpeilen erfasste Wände. */
+    /** Per Ecken-Anpeilen erfasste Wände, an die Scandaten angepasst. */
     val manualWalls: List<Wall> = emptyList(),
+    /** Ursprünglich gesetzte Ecken je Raum (Grundlage jeder Anpassung). */
+    val manualRooms: List<List<Vec2>> = emptyList(),
     /** Aktuell gesetzte Ecken eines noch nicht abgeschlossenen Raums. */
     val corners: List<Vec2> = emptyList(),
     /** Laufweg, alle 20 cm ein Punkt. */
@@ -61,6 +65,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private var planJob: Job? = null
     private var lastPlanVersion = -1
     private var lastPlanAtMs = 0L
+
+    @Volatile
+    private var planDirty = false
 
     /** Mindestabstand zwischen zwei Messpunkten in Metern. */
     private val sampleSpacingM = 0.5f
@@ -128,13 +135,22 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (planJob?.isActive == true || now - lastPlanAtMs < 1500) return
         val version = evidence.version
-        if (version == lastPlanVersion && planeWalls.isEmpty()) return
+        if (version == lastPlanVersion && planeWalls.isEmpty() && !planDirty) return
+        planDirty = false
         lastPlanAtMs = now
         lastPlanVersion = version
         val hints = planeWalls
+        val rooms = _state.value.manualRooms
         planJob = viewModelScope.launch(Dispatchers.Default) {
-            val walls = FloorPlanBuilder.buildFromEvidence(evidence.snapshot(), hints)
-            _state.update { it.copy(walls = walls) }
+            val snapshot = evidence.snapshot()
+            val map = snapshot?.let { WallDensityExtractor.densityMap(it) }
+            // Gesetzte Räume an die Wanddichte anpassen; automatische Doppelungen ausblenden.
+            val manual = rooms.flatMap { RoomSnapper.snap(RoomPolygon.fromCorners(it), map) }
+            val auto = RoomSnapper.withoutDuplicates(FloorPlanBuilder.buildFromEvidence(snapshot, hints), manual)
+            _state.update {
+                // Nur übernehmen, wenn sich die Räume inzwischen nicht geändert haben
+                if (it.manualRooms == rooms) it.copy(walls = auto, manualWalls = manual) else it.copy(walls = auto)
+            }
         }
     }
 
@@ -159,16 +175,20 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val c = it.corners
             if (c.size < 2) return@update it
             val walls = RoomPolygon.fromCorners(c)
+            if (walls.isEmpty()) return@update it.copy(hint = "Wände zu kurz (unter 0,5 m) – Ecken weiter auseinander setzen.")
             it.copy(
                 manualWalls = it.manualWalls + walls,
+                manualRooms = it.manualRooms + listOf(c),
                 corners = emptyList(),
                 hint = if (walls.isEmpty()) {
                     "Wände zu kurz (unter 0,5 m) – Ecken weiter auseinander setzen."
                 } else {
-                    "Raum übernommen: ${walls.size} Wände – siehe Karte oben rechts."
+                    "Raum übernommen: ${walls.size} Wände – wird an die Scandaten angepasst."
                 },
             )
         }
+        planDirty = true
+        lastPlanAtMs = 0L
     }
 
     fun setArError(message: String?) {
@@ -202,6 +222,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             samples = s.samples,
             walls = s.walls,
             manualWalls = s.manualWalls,
+            manualRooms = s.manualRooms,
             evidenceCellM = evidence.cellM,
             evidence = evidence.exportCells(),
             path = s.path,

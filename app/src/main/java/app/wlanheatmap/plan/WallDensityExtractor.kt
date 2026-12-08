@@ -46,7 +46,8 @@ object WallDensityExtractor {
         FloatArray(k.size) { k[it] / sum }
     }
 
-    fun extract(s: EvidenceSnapshot): List<Wall> {
+    /** Geglättete Wanddichte samt Schwelle, ab der eine Zelle als Wand zählt. Null ohne Messungen. */
+    fun densityMap(s: EvidenceSnapshot): DensityMap? {
         val n = s.w * s.h
         val score = FloatArray(n) {
             val h = s.hits[it]
@@ -57,13 +58,21 @@ object WallDensityExtractor {
         // Relative Schwelle: 30 % des 95-%-Perzentils der positiven Dichte
         var positives = 0
         for (v in density) if (v > 0.05f) positives++
-        if (positives == 0) return emptyList()
+        if (positives == 0) return null
         val sorted = FloatArray(positives)
         var k = 0
         for (v in density) if (v > 0.05f) sorted[k++] = v
         sorted.sort()
         val p95 = sorted[((positives - 1) * 0.95f).toInt()]
         val threshold = max(MIN_ABS_DENSITY, REL_THRESHOLD * p95)
+        return DensityMap(density, s.w, s.h, s.originX, s.originZ, s.cellM, threshold)
+    }
+
+    fun extract(s: EvidenceSnapshot): List<Wall> = densityMap(s)?.let { extract(s, it) } ?: emptyList()
+
+    fun extract(s: EvidenceSnapshot, map: DensityMap): List<Wall> {
+        val density = map.d
+        val threshold = map.threshold
 
         var cellCount = 0
         for (v in density) if (v >= threshold) cellCount++

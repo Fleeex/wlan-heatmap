@@ -30,6 +30,8 @@ data class ScanExport(
     /** Rohe Wandbeweise (Treffer/freier Raum je Zelle) zum Nachrechnen und Abstimmen. */
     val evidenceCellM: Float? = null,
     val evidence: List<EvidenceCell> = emptyList(),
+    /** Ursprünglich gesetzte Ecken je Raum. */
+    val manualRooms: List<List<Vec2>> = emptyList(),
     /** Laufweg (alle 20 cm ein Punkt) – zeigt Drift und abgedeckte Bereiche. */
     val path: List<Vec2> = emptyList(),
     val diagnostics: ScanDiagnostics? = null,

@@ -1,0 +1,142 @@
+package app.wlanheatmap.plan
+
+import app.wlanheatmap.model.Vec2
+import app.wlanheatmap.model.Wall
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.sin
+
+/**
+ * Passt einen aus Ecken gebauten Raum an die Scandaten an:
+ *  1. Der ganze Raum darf sich um ±5° drehen (alle Wände gemeinsam, damit die rechten Winkel bleiben).
+ *  2. Jede Wand darf sich um ±30 cm quer verschieben, hin zur höchsten Wanddichte.
+ *  3. Verschoben wird nur, wenn dort ein deutlicher Kamm ist (dichter als 25 cm daneben und über der Wandschwelle).
+ *  4. Die Ecken werden als Schnittpunkte benachbarter Wände neu berechnet – der Raum bleibt geschlossen.
+ * Ausgangspunkt sind immer die ursprünglichen Ecken; wiederholtes Anpassen schaukelt sich nicht auf.
+ */
+object RoomSnapper {
+    private const val MAX_ROT_DEG = 5.0
+    private const val ROT_STEP_DEG = 0.5
+    private const val MAX_SHIFT_M = 0.30f
+    private const val SHIFT_STEP_M = 0.025f
+    private const val RIDGE_RATIO = 1.8f
+    private const val SIDE_M = 0.25f
+    private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
+
+    fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> {
+        if (map == null || walls.isEmpty()) return walls
+        val closed = walls.size >= 3 && walls.indices.all { i ->
+            dist(walls[i].b, walls[(i + 1) % walls.size].a) < 1e-3f
+        }
+        val cx = walls.map { (it.a.x + it.b.x) / 2 }.average().toFloat()
+        val cz = walls.map { (it.a.y + it.b.y) / 2 }.average().toFloat()
+
+        var bestRot = 0.0
+        var bestTotal = -1f
+        var bestOffsets = FloatArray(walls.size)
+        var rot = -MAX_ROT_DEG
+        while (rot <= MAX_ROT_DEG + 1e-9) {
+            val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(rot)) }
+            val offsets = FloatArray(walls.size)
+            var total = 0f
+            rotated.forEachIndexed { i, w ->
+                val (off, score) = bestOffset(w, map)
+                offsets[i] = off
+                total += score * length(w)
+            }
+            // Bei Gleichstand die kleinere Drehung bevorzugen
+            if (total > bestTotal * 1.02f || (abs(rot) < abs(bestRot) && total >= bestTotal * 0.98f)) {
+                bestTotal = total
+                bestRot = rot
+                bestOffsets = offsets
+            }
+            rot += ROT_STEP_DEG
+        }
+        if (bestTotal <= 0f) return walls
+
+        val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(bestRot)) }
+        val shifted = rotated.mapIndexed { i, w -> shift(w, bestOffsets[i]) }
+        if (shifted.indices.none { bestOffsets[it] != 0f }) return walls // nichts Belastbares gefunden
+        if (!closed) return shifted
+
+        // Ecken neu als Schnittpunkte
+        val n = shifted.size
+        val corners = List(n) { i -> intersect(shifted[(i - 1 + n) % n], shifted[i]) ?: shifted[i].a }
+        val result = List(n) { Wall(corners[it], corners[(it + 1) % n]) }
+        return if (RoomPolygon.selfIntersects(corners)) walls else result
+    }
+
+    /** Beste Querverschiebung einer Wand; 0, wenn kein deutlicher Kamm in Reichweite ist. */
+    private fun bestOffset(w: Wall, map: DensityMap): Pair<Float, Float> {
+        val len = length(w)
+        if (len < 2 * TRIM_M + 0.2f) return 0f to 0f
+        val ux = (w.b.x - w.a.x) / len
+        val uz = (w.b.y - w.a.y) / len
+        val ax = w.a.x + ux * TRIM_M
+        val az = w.a.y + uz * TRIM_M
+        val bx = w.b.x - ux * TRIM_M
+        val bz = w.b.y - uz * TRIM_M
+        var bestOff = 0f
+        var bestVal = -1f
+        var off = -MAX_SHIFT_M
+        while (off <= MAX_SHIFT_M + 1e-6f) {
+            val v = map.meanAlong(ax, az, bx, bz, off)
+            if (v > bestVal || (v == bestVal && abs(off) < abs(bestOff))) {
+                bestVal = v
+                bestOff = off
+            }
+            off += SHIFT_STEP_M
+        }
+        val sides = max(map.meanAlong(ax, az, bx, bz, bestOff + SIDE_M), map.meanAlong(ax, az, bx, bz, bestOff - SIDE_M))
+        val ridge = bestVal >= map.threshold * 0.5f && bestVal >= RIDGE_RATIO * sides
+        return if (ridge) bestOff to bestVal else 0f to 0f
+    }
+
+    private fun rotate(w: Wall, cx: Float, cz: Float, a: Double): Wall {
+        val c = cos(a).toFloat()
+        val s = sin(a).toFloat()
+        fun r(p: Vec2) = Vec2(cx + (p.x - cx) * c - (p.y - cz) * s, cz + (p.x - cx) * s + (p.y - cz) * c)
+        return Wall(r(w.a), r(w.b))
+    }
+
+    /** Verschiebt quer zur Wand; positive Werte nach links (gleiche Konvention wie [DensityMap.meanAlong]). */
+    private fun shift(w: Wall, off: Float): Wall {
+        val len = length(w)
+        if (len < 1e-3f || off == 0f) return w
+        val nx = -(w.b.y - w.a.y) / len * off
+        val nz = (w.b.x - w.a.x) / len * off
+        return Wall(Vec2(w.a.x + nx, w.a.y + nz), Vec2(w.b.x + nx, w.b.y + nz))
+    }
+
+    private fun intersect(p: Wall, q: Wall): Vec2? {
+        val dx1 = p.b.x - p.a.x
+        val dz1 = p.b.y - p.a.y
+        val dx2 = q.b.x - q.a.x
+        val dz2 = q.b.y - q.a.y
+        val cross = dx1 * dz2 - dz1 * dx2
+        val l = length(p) * length(q)
+        if (l < 1e-6f || abs(cross) / l < 0.3f) return null
+        val t = ((q.a.x - p.a.x) * dz2 - (q.a.y - p.a.y) * dx2) / cross
+        return Vec2(p.a.x + dx1 * t, p.a.y + dz1 * t)
+    }
+
+    /** Entfernt automatische Wände, die auf einer manuellen Wand liegen (beide Enden höchstens [tolM] entfernt). */
+    fun withoutDuplicates(auto: List<Wall>, manual: List<Wall>, tolM: Float = 0.25f): List<Wall> =
+        if (manual.isEmpty()) auto else auto.filterNot { w ->
+            manual.any { m -> distToSegment(w.a, m) <= tolM && distToSegment(w.b, m) <= tolM }
+        }
+
+    private fun distToSegment(p: Vec2, s: Wall): Float {
+        val abx = s.b.x - s.a.x
+        val aby = s.b.y - s.a.y
+        val l2 = abx * abx + aby * aby
+        if (l2 < 1e-9f) return dist(p, s.a)
+        val t = (((p.x - s.a.x) * abx + (p.y - s.a.y) * aby) / l2).coerceIn(0f, 1f)
+        return hypot(p.x - (s.a.x + t * abx), p.y - (s.a.y + t * aby))
+    }
+
+    private fun length(w: Wall) = dist(w.a, w.b)
+    private fun dist(a: Vec2, b: Vec2) = hypot(a.x - b.x, a.y - b.y)
+}
