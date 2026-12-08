@@ -16,7 +16,6 @@ import kotlin.math.sin
  * danach [refine] – Rechtwinkel-Snap, Zusammenführen von Doppelungen, Ecken schließen.
  */
 object FloorPlanBuilder {
-    private const val SNAP_RAD = 15.0 * PI / 180.0
     private const val PARALLEL_SIN = 0.07f // ~4°
     private const val MERGE_OFFSET_M = 0.12f
     private const val MERGE_GAP_M = 0.5f
@@ -45,21 +44,10 @@ object FloorPlanBuilder {
     /** Wände nahe der Hauptachsen des Gebäudes werden exakt auf diese Achsen gedreht. */
     fun snapToDominantAxes(walls: List<Wall>): List<Wall> {
         val angles = walls.map { atan2((it.b.y - it.a.y).toDouble(), (it.b.x - it.a.x).toDouble()) }
-        var s = 0.0
-        var c = 0.0
-        walls.forEachIndexed { i, w ->
-            val len = length(w)
-            s += len * sin(4 * angles[i])
-            c += len * cos(4 * angles[i])
-        }
-        val theta0 = atan2(s, c) / 4
-        val quarter = PI / 2
+        val theta0 = AngleSnap.dominant(angles.toDoubleArray(), DoubleArray(walls.size) { length(walls[it]).toDouble() })
         return walls.mapIndexed { i, w ->
-            var d = (angles[i] - theta0) % quarter
-            if (d >= quarter / 2) d -= quarter
-            if (d < -quarter / 2) d += quarter
-            if (abs(d) > SNAP_RAD) return@mapIndexed w
-            val newAngle = angles[i] - d
+            val newAngle = AngleSnap.snap(angles[i], theta0)
+            if (newAngle == angles[i]) return@mapIndexed w
             val len = length(w)
             val mx = (w.a.x + w.b.x) / 2
             val my = (w.a.y + w.b.y) / 2

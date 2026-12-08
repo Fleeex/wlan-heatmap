@@ -5,6 +5,7 @@ import app.wlanheatmap.model.Wall
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RoomPolygonTest {
@@ -61,5 +62,42 @@ class RoomPolygonTest {
             listOf(Vec2(0f, 0f), Vec2(2f, 0.02f), Vec2(4f, 0f), Vec2(4.05f, 0f), Vec2(4f, 3f), Vec2(0f, 3f)),
         )
         assertEquals(4, walls.size)
+    }
+
+    private fun angleDeg(w: Wall) = Math.toDegrees(kotlin.math.atan2((w.b.y - w.a.y).toDouble(), (w.b.x - w.a.x).toDouble()))
+
+    @Test
+    fun chamferedCornerKeepsItsDiagonal() {
+        // 5 × 4 m mit abgeschrägter Ecke (45°), leicht verrauscht
+        val walls = RoomPolygon.fromCorners(
+            listOf(Vec2(0f, 0f), Vec2(5.03f, 0.02f), Vec2(5f, 3.02f), Vec2(4.02f, 4f), Vec2(0.02f, 3.98f)),
+        )
+        assertEquals(5, walls.size)
+        val diag = walls.first { it.a.y > 2.5f && it.b.y > 2.5f && it.a.x > 3.5f && it.b.x > 3.5f }
+        assertEquals(135.0, angleDeg(diag), 0.5)
+        assertEquals(20.0 - 0.5, area(walls), 0.6)
+    }
+
+    @Test
+    fun genuinelySlantedWallIsNotForcedSquare() {
+        // Trapez: rechte Wand steht 15° schräg
+        val walls = RoomPolygon.fromCorners(
+            listOf(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4.8f, 3f), Vec2(0f, 3f)),
+        )
+        assertEquals(4, walls.size)
+        val slanted = walls.first { it.a.x > 3.5f && it.b.x > 3.5f }
+        val deg = abs(angleDeg(slanted))
+        assertTrue("Winkel $deg", abs(deg - 75.07) < 1.0 || abs(deg - 104.93) < 1.0)
+    }
+
+    @Test
+    fun swappedCornersInLShapeAreUntangled() {
+        // L-Form, zwei Ecken vertauscht gesetzt -> Kanten kreuzen sich
+        val walls = RoomPolygon.fromCorners(
+            listOf(Vec2(0f, 0f), Vec2(5f, 2f), Vec2(5f, 0f), Vec2(2f, 2f), Vec2(2f, 4f), Vec2(0f, 4f)),
+        )
+        assertFalse(RoomPolygon.selfIntersects(walls.map { it.a }))
+        assertEquals(6, walls.size)
+        assertEquals(14.0, area(walls), 0.5)
     }
 }
