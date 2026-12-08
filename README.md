@@ -22,6 +22,12 @@ Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstell
 2. Tab **Scan**: Handy aufrecht halten, langsam durch alle Räume gehen und dabei die Wände filmen.
 3. Tab **Heatmap**: Ergebnis ansehen. Dunkle Linien = Wände, weiße Punkte = Messpunkte.
 
+## Updates
+
+Die App prüft beim Start das GitHub-Release `latest` und zeigt oben ein Banner, wenn ein neuerer Build vorliegt (Button „Update suchen“ für manuelle Prüfung). „Laden“ → „Installieren“ startet die normale Android-Installation über die bestehende App. Beim ersten Mal muss Android erlauben, dass diese App Apps installieren darf.
+
+Technik: Die CI vergibt `versionCode = GITHUB_RUN_NUMBER` und schreibt `build=<Nummer>` in die Release-Notiz; alle Builds sind mit `app/wlanheatmap.keystore` signiert, nur dann akzeptiert Android ein Update über die vorhandene Installation. Für eine echte Veröffentlichung sollte der Keystore stattdessen als GitHub-Secret hinterlegt werden.
+
 ## Voraussetzungen
 
 - Android 8.0+ (minSdk 26), Gerät mit [ARCore-Unterstützung](https://developers.google.com/ar/devices)

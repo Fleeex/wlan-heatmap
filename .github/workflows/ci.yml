@@ -37,5 +37,5 @@ jobs:
           gh release delete latest --yes --cleanup-tag || true
           gh release create latest wlan-heatmap-debug.apk \
             --title "Aktueller Debug-Build" \
-            --notes "Automatisch gebaut aus ${{ github.sha }}. Debug-signierte APK zum Testen." \
+            --notes "build=${{ github.run_number }} commit=${{ github.sha }}. Automatisch gebauter Test-Build." \
             --target ${{ github.sha }}

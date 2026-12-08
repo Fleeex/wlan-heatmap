@@ -13,8 +13,20 @@ android {
         applicationId = "app.wlanheatmap"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        // Fortlaufende Build-Nummer aus der CI; Grundlage für die Update-Erkennung.
+        val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = build
+        versionName = "0.1.$build"
+    }
+
+    // Feste Signatur, damit Updates über frühere Installationen drüberinstalliert werden können.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("wlanheatmap.keystore")
+            storePassword = "wlanheatmap"
+            keyAlias = "wlanheatmap"
+            keyPassword = "wlanheatmap"
+        }
     }
 
     buildTypes {

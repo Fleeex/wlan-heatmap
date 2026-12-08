@@ -29,17 +29,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.material3.TextButton
 import app.wlanheatmap.ui.HeatmapScreen
 import app.wlanheatmap.ui.ScanScreen
+import app.wlanheatmap.ui.UpdateBanner
+import app.wlanheatmap.update.UpdateViewModel
 
 class MainActivity : ComponentActivity() {
     private val vm: ScanViewModel by viewModels()
+    private val updateVm: UpdateViewModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
                 val state by vm.state.collectAsStateWithLifecycle()
+                val updateState by updateVm.state.collectAsStateWithLifecycle()
                 var granted by remember { mutableStateOf(false) }
                 var tab by remember { mutableIntStateOf(0) }
                 val launcher = rememberLauncherForActivityResult(
@@ -50,7 +55,15 @@ class MainActivity : ComponentActivity() {
                     launcher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.ACCESS_FINE_LOCATION))
                 }
 
+                LaunchedEffect(Unit) { updateVm.check(manual = false) }
+
                 Column(Modifier.fillMaxSize()) {
+                    UpdateBanner(
+                        state = updateState,
+                        onDownload = { updateVm.download() },
+                        onInstall = { updateVm.install() },
+                        onDismiss = { updateVm.dismiss() },
+                    )
                     TabRow(selectedTabIndex = tab) {
                         Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Scan") })
                         Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Heatmap") })
@@ -75,7 +88,11 @@ class MainActivity : ComponentActivity() {
                                 },
                                 modifier = Modifier.padding(start = 8.dp),
                                 enabled = state.samples.isNotEmpty(),
-                            ) { Text("Als JSON speichern") }
+                            ) { Text("Speichern") }
+                            TextButton(
+                                onClick = { updateVm.check(manual = true) },
+                                modifier = Modifier.padding(start = 8.dp),
+                            ) { Text("Update suchen") }
                         }
                     }
                 }
