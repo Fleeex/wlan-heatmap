@@ -113,7 +113,8 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                         state.arError ?: if (!state.tracking) {
                             "Suche Umgebung … Kamera langsam bewegen"
                         } else {
-                            "${state.rssiDbm?.let { "$it dBm" } ?: "– dBm"} · ${state.samples.size} Punkte"
+                            state.wifiProblem?.let { "⚠ $it" }
+                                ?: "${state.rssiDbm?.let { "$it dBm" } ?: "– dBm"} · ${state.samples.size} Punkte"
                         }
                         ) + if (details) " ▴" else " ▾",
                     style = MaterialTheme.typography.labelLarge,

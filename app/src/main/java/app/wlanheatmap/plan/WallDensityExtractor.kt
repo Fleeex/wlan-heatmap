@@ -14,14 +14,18 @@ import kotlin.math.sin
 
 /**
  * Wände aus der kumulierten Wanddichte:
- *  1. Wandwert je Zelle = Treffer minus gewichteter freier Durchgang (widersprüchliche Messungen heben sich auf)
+ *  1. Wandwert je Zelle = Treffer × Anteil der Treffer an allen Beobachtungen (Durchgänge dämpfen)
  *  2. Glättung mit einer Gauß-Kurve = Wahrscheinlichkeitsdichte
  *  3. Hough-Transformation über alle Zellen oberhalb einer relativen Schwelle; der stärkste Kamm wird
  *     zur Wand, per gewichteter Ausgleichsgerade auf das Dichtemaximum verfeinert, seine Zellen entfernt
  *  4. Länge der Wand = zusammenhängender Bereich entlang der Linie, in dem die Dichte hoch bleibt
  */
 object WallDensityExtractor {
-    private const val FREE_LAMBDA = 0.5f
+    // Abgestimmt am ersten echten Scan: Mit "Treffer − 0,5 × frei" fiel die Hälfte aller Trefferzellen weg,
+    // auch die stärksten. Das Verhältnis p = h / (h + λ·frei) dämpft nur noch, statt auszulöschen.
+    private const val FREE_LAMBDA = 0.3f
+    private const val RIDGE_RATIO = 1.8f
+    private const val RIDGE_SIDE_M = 0.25f
     private const val MIN_ABS_DENSITY = 0.6f
     private const val REL_THRESHOLD = 0.3f
     private const val MIN_LINE_CELLS = 12
@@ -44,7 +48,10 @@ object WallDensityExtractor {
 
     fun extract(s: EvidenceSnapshot): List<Wall> {
         val n = s.w * s.h
-        val score = FloatArray(n) { max(0f, s.hits[it] - FREE_LAMBDA * s.free[it]) }
+        val score = FloatArray(n) {
+            val h = s.hits[it]
+            if (h <= 0f) 0f else h * h / (h + FREE_LAMBDA * s.free[it])
+        }
         val density = blur(score, s.w, s.h)
 
         // Relative Schwelle: 30 % des 95-%-Perzentils der positiven Dichte
@@ -144,7 +151,11 @@ object WallDensityExtractor {
                 while (end + 1 < ordered.size && along(ordered[end + 1]) - along(ordered[end]) <= GAP_M) end++
                 val t0 = along(ordered[start])
                 val t1 = along(ordered[end])
-                if (t1 - t0 >= MIN_WALL_M && end - start + 1 >= MIN_SEGMENT_CELLS) {
+                val p0x = (mx + ux * t0).toFloat(); val p0y = (my + uy * t0).toFloat()
+                val p1x = (mx + ux * t1).toFloat(); val p1y = (my + uy * t1).toFloat()
+                if (t1 - t0 >= MIN_WALL_M && end - start + 1 >= MIN_SEGMENT_CELLS &&
+                    isRidge(density, s.w, s.h, s.cellM, p0x, p0y, p1x, p1y)
+                ) {
                     walls += Wall(
                         Vec2(s.originX + (mx + ux * t0).toFloat(), s.originZ + (my + uy * t0).toFloat()),
                         Vec2(s.originX + (mx + ux * t1).toFloat(), s.originZ + (my + uy * t1).toFloat()),
@@ -171,6 +182,34 @@ object WallDensityExtractor {
             acc[best] = 0f
         }
         return walls
+    }
+
+    /**
+     * Kamm-Test: Auf der Linie muss die Dichte deutlich höher sein als 25 cm links und rechts davon.
+     * Verhindert, dass durch eine diffuse Punktwolke (Möbel, Drift) parallele Scheinwände gelegt werden.
+     */
+    private fun isRidge(d: FloatArray, w: Int, h: Int, cell: Float, ax: Float, ay: Float, bx: Float, by: Float): Boolean {
+        val len = hypot(bx - ax, by - ay)
+        if (len < 1e-3f) return false
+        val ux = (bx - ax) / len
+        val uy = (by - ay) / len
+        fun mean(off: Float): Float {
+            var sum = 0f
+            var cnt = 0
+            var t = 0f
+            while (t <= len) {
+                val x = ax + ux * t - uy * off
+                val y = ay + uy * t + ux * off
+                val i = (x / cell).toInt()
+                val j = (y / cell).toInt()
+                sum += if (i in 0 until w && j in 0 until h) d[j * w + i] else 0f
+                cnt++
+                t += cell
+            }
+            return sum / cnt
+        }
+        val center = mean(0f)
+        return center >= RIDGE_RATIO * max(mean(RIDGE_SIDE_M), mean(-RIDGE_SIDE_M))
     }
 
     private fun blur(src: FloatArray, w: Int, h: Int): FloatArray {

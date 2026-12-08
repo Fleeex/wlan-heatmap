@@ -119,6 +119,9 @@ fun HeatmapScreen(state: ScanUiState, modifier: Modifier = Modifier) {
                 state.walls.forEach { drawLine(Color.DarkGray, map(it.a), map(it.b), strokeWidth = w, cap = StrokeCap.Round) }
                 state.manualWalls.forEach { drawLine(Color.Black, map(it.a), map(it.b), strokeWidth = w * 1.5f, cap = StrokeCap.Round) }
                 state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 4.dp.toPx() / zoom, center = map(it)) }
+                state.path.zipWithNext { a, b ->
+                    drawLine(Color(0x991565C0), map(a), map(b), strokeWidth = 1.5.dp.toPx() / zoom)
+                }
                 state.samples.forEach { drawCircle(Color.White.copy(alpha = 0.7f), radius = 2.dp.toPx() / zoom, center = map(it.pos)) }
                 state.position?.let {
                     drawCircle(Color.White, radius = 7.dp.toPx() / zoom, center = map(it))

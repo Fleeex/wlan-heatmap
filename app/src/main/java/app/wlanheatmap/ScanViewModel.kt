@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.wlanheatmap.ar.FrameInfo
+import app.wlanheatmap.model.ScanDiagnostics
 import app.wlanheatmap.model.ScanExport
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
@@ -39,12 +40,16 @@ data class ScanUiState(
     val manualWalls: List<Wall> = emptyList(),
     /** Aktuell gesetzte Ecken eines noch nicht abgeschlossenen Raums. */
     val corners: List<Vec2> = emptyList(),
+    /** Laufweg, alle 20 cm ein Punkt. */
+    val path: List<Vec2> = emptyList(),
+    /** Grund, warum gerade kein WLAN-Wert kommt; null = alles in Ordnung. */
+    val wifiProblem: String? = null,
     val arError: String? = null,
 )
 
 class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val wifi = WifiSampler(app)
-    private val json = Json { prettyPrint = false }
+    private val json = Json { prettyPrint = false; encodeDefaults = true }
     private val _state = MutableStateFlow(ScanUiState())
     val state: StateFlow<ScanUiState> = _state
 
@@ -62,6 +67,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private var lastWifiAtMs = 0L
     private var lastUiAtMs = 0L
     private var wifiReading: app.wlanheatmap.wifi.WifiReading? = null
+    private var wifiProblem: String? = null
+    private var wifiOk = 0
+    private var wifiFailed = 0
 
     /** Wird pro AR-Frame (GL-Thread) aufgerufen. */
     fun onFrame(frame: FrameInfo) {
@@ -77,6 +85,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         if (now - lastWifiAtMs >= WIFI_INTERVAL_MS) {
             lastWifiAtMs = now
             wifiReading = wifi.read()
+            if (wifiReading == null) wifiFailed++ else wifiOk++
+            wifiProblem = if (wifiReading == null) wifi.problem() else null
         }
         val reading = wifiReading
         val last = _state.value.samples.lastOrNull()
@@ -96,6 +106,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 floorY = frame.floorY,
                 ceilingY = frame.ceilingY,
                 position = pos,
+                wifiProblem = wifiProblem,
+                path = it.path.lastOrNull().let { lp ->
+                    if (lp == null || hypot(pos.x - lp.x, pos.y - lp.y) >= 0.2f) it.path + pos else it.path
+                },
                 rssiDbm = reading?.rssiDbm ?: it.rssiDbm,
                 ssid = reading?.ssid ?: it.ssid,
                 samples = if (sampleNow) {
@@ -167,7 +181,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         const val UI_INTERVAL_MS = 100L
     }
 
+    override fun onCleared() {
+        wifi.close()
+    }
+
     fun reset() {
+        wifiOk = 0
+        wifiFailed = 0
         evidence.clear()
         planeWalls = emptyList()
         lastPlanVersion = -1
@@ -185,6 +205,19 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             manualWalls = s.manualWalls,
             evidenceCellM = evidence.cellM,
             evidence = evidence.exportCells(),
+            path = s.path,
+            diagnostics = ScanDiagnostics(
+                appBuild = app.wlanheatmap.update.Updater.currentBuild(getApplication()),
+                androidSdk = android.os.Build.VERSION.SDK_INT,
+                device = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL}",
+                floorY = s.floorY,
+                ceilingY = s.ceilingY,
+                depthActive = s.depthActive,
+                nnActive = s.nnActive,
+                wifiProblem = s.wifiProblem,
+                wifiReadsOk = wifiOk,
+                wifiReadsFailed = wifiFailed,
+            ),
         )
         val app = getApplication<Application>()
         val dir = File(app.getExternalFilesDir(null) ?: app.filesDir, "scans").apply { mkdirs() }

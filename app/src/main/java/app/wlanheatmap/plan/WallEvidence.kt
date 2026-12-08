@@ -76,7 +76,7 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         val dx = px - cx
         val dz = pz - cz
         val dist = hypot(dx, dz)
-        val stopAt = dist - CARVE_MARGIN_M
+        val stopAt = dist - (CARVE_MARGIN_M + 0.05f * dist)
         if (stopAt <= CARVE_START_M) return
         val ux = dx / dist
         val uz = dz / dist

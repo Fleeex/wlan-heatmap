@@ -30,4 +30,21 @@ data class ScanExport(
     /** Rohe Wandbeweise (Treffer/freier Raum je Zelle) zum Nachrechnen und Abstimmen. */
     val evidenceCellM: Float? = null,
     val evidence: List<EvidenceCell> = emptyList(),
+    /** Laufweg (alle 20 cm ein Punkt) – zeigt Drift und abgedeckte Bereiche. */
+    val path: List<Vec2> = emptyList(),
+    val diagnostics: ScanDiagnostics? = null,
+)
+
+@Serializable
+data class ScanDiagnostics(
+    val appBuild: Int,
+    val androidSdk: Int,
+    val device: String,
+    val floorY: Float?,
+    val ceilingY: Float?,
+    val depthActive: Boolean,
+    val nnActive: Boolean,
+    val wifiProblem: String?,
+    val wifiReadsOk: Int,
+    val wifiReadsFailed: Int,
 )
