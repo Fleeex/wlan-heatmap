@@ -23,6 +23,9 @@ object RoomSnapper {
     private const val SHIFT_STEP_M = 0.025f
     private const val RIDGE_RATIO = 1.8f
     private const val SIDE_M = 0.25f
+    private const val PRUNE_MAX_M = 0.8f
+    private const val PRUNE_RATIO = 1.5f
+    private const val INSIDE_MARGIN_M = 0.3f
     private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
 
     fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> {
@@ -66,6 +69,41 @@ object RoomSnapper {
         val corners = List(n) { i -> intersect(shifted[(i - 1 + n) % n], shifted[i]) ?: shifted[i].a }
         val result = List(n) { Wall(corners[it], corners[(it + 1) % n]) }
         return if (RoomPolygon.selfIntersects(corners)) walls else result
+    }
+
+    /**
+     * Entfernt Ecken, die der Scan widerlegt: Wenn die direkte Verbindung der beiden Nachbarecken
+     * auf einem deutlichen Wandkamm liegt, die zwei Wände über die Ecke aber kaum Wanddichte haben,
+     * war die Ecke falsch gesetzt (z. B. angepeilt, bevor der Boden erkannt war).
+     * Echte Vor- und Rücksprünge (L-Form, Nischen) haben selbst Wanddichte und bleiben erhalten.
+     */
+    fun pruneCorners(corners: List<Vec2>, map: DensityMap?): List<Vec2> {
+        if (map == null) return corners
+        val c = corners.toMutableList()
+        var changed = true
+        while (changed && c.size > 3) {
+            changed = false
+            for (i in c.indices) {
+                val p = c[(i - 1 + c.size) % c.size]
+                val q = c[(i + 1) % c.size]
+                if (distToSegment(c[i], Wall(p, q)) > PRUNE_MAX_M) continue
+                val skip = bestOffset(Wall(p, q), map).second
+                if (skip <= 0f) continue
+                val viaCorner = max(support(Wall(p, c[i]), map), support(Wall(c[i], q), map))
+                if (skip >= PRUNE_RATIO * viaCorner) {
+                    c.removeAt(i)
+                    changed = true
+                    break
+                }
+            }
+        }
+        return c
+    }
+
+    /** Wanddichte entlang einer Wand: Kammwert, falls vorhanden, sonst die mittlere Dichte direkt auf der Linie. */
+    private fun support(w: Wall, map: DensityMap): Float {
+        val (_, ridge) = bestOffset(w, map)
+        return if (ridge > 0f) ridge else map.meanAlong(w.a.x, w.a.y, w.b.x, w.b.y)
     }
 
     /** Beste Querverschiebung einer Wand; 0, wenn kein deutlicher Kamm in Reichweite ist. */
@@ -122,11 +160,36 @@ object RoomSnapper {
         return Vec2(p.a.x + dx1 * t, p.a.y + dz1 * t)
     }
 
-    /** Entfernt automatische Wände, die auf einer manuellen Wand liegen (beide Enden höchstens [tolM] entfernt). */
-    fun withoutDuplicates(auto: List<Wall>, manual: List<Wall>, tolM: Float = 0.25f): List<Wall> =
+    /**
+     * Entfernt automatische Wände, die auf einer manuellen Wand liegen (beide Enden höchstens [tolM] entfernt)
+     * oder vollständig im Inneren eines gesetzten Raums (dort sind es Möbel – die Wände hat der Nutzer festgelegt).
+     */
+    fun withoutDuplicates(
+        auto: List<Wall>,
+        manual: List<Wall>,
+        tolM: Float = 0.25f,
+        rooms: List<List<Vec2>> = emptyList(),
+    ): List<Wall> =
         if (manual.isEmpty()) auto else auto.filterNot { w ->
-            manual.any { m -> distToSegment(w.a, m) <= tolM && distToSegment(w.b, m) <= tolM }
+            val duplicate = manual.any { m -> distToSegment(w.a, m) <= tolM && distToSegment(w.b, m) <= tolM }
+            val inside = rooms.any { room ->
+                room.size >= 3 && inside(w.a, room) && inside(w.b, room) &&
+                    manual.none { m -> distToSegment(w.a, m) <= INSIDE_MARGIN_M || distToSegment(w.b, m) <= INSIDE_MARGIN_M }
+            }
+            duplicate || inside
         }
+
+    private fun inside(p: Vec2, poly: List<Vec2>): Boolean {
+        var inside = false
+        var j = poly.size - 1
+        for (i in poly.indices) {
+            val a = poly[i]
+            val b = poly[j]
+            if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x) inside = !inside
+            j = i
+        }
+        return inside
+    }
 
     private fun distToSegment(p: Vec2, s: Wall): Float {
         val abx = s.b.x - s.a.x

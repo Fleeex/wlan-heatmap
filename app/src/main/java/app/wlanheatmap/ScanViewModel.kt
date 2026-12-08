@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.wlanheatmap.ar.FrameInfo
+import app.wlanheatmap.model.CornerRay
 import app.wlanheatmap.model.ScanDiagnostics
 import app.wlanheatmap.model.ScanExport
 import app.wlanheatmap.model.Vec2
@@ -43,8 +44,12 @@ data class ScanUiState(
     val manualWalls: List<Wall> = emptyList(),
     /** Ursprünglich gesetzte Ecken je Raum (Grundlage jeder Anpassung). */
     val manualRooms: List<List<Vec2>> = emptyList(),
-    /** Aktuell gesetzte Ecken eines noch nicht abgeschlossenen Raums. */
+    /** Sichtstrahlen der Ecken je abgeschlossenem Raum. */
+    val manualRoomRays: List<List<CornerRay>> = emptyList(),
+    /** Aktuell gesetzte Ecken eines noch nicht abgeschlossenen Raums (aus [cornerRays] berechnet). */
     val corners: List<Vec2> = emptyList(),
+    val cornerRays: List<CornerRay> = emptyList(),
+    val floorDetected: Boolean = false,
     /** Laufweg, alle 20 cm ein Punkt. */
     val path: List<Vec2> = emptyList(),
     /** Grund, warum gerade kein WLAN-Wert kommt; null = alles in Ordnung. */
@@ -68,6 +73,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     @Volatile
     private var planDirty = false
+    private var lastPlanHeights: Pair<Float?, Float?> = null to null
 
     /** Mindestabstand zwischen zwei Messpunkten in Metern. */
     private val sampleSpacingM = 0.5f
@@ -113,6 +119,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 nnActive = frame.nnActive,
                 floorY = frame.floorY,
                 ceilingY = frame.ceilingY,
+                floorDetected = frame.floorDetected,
+                corners = project(it.cornerRays, frame.floorY, frame.ceilingY),
                 position = pos,
                 wifiProblem = wifiProblem,
                 path = it.path.lastOrNull().let { lp ->
@@ -135,30 +143,57 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val now = System.currentTimeMillis()
         if (planJob?.isActive == true || now - lastPlanAtMs < 1500) return
         val version = evidence.version
-        if (version == lastPlanVersion && planeWalls.isEmpty() && !planDirty) return
+        val st = _state.value
+        val heights = st.floorY to st.ceilingY
+        val heightsChanged = heightsDiffer(heights, lastPlanHeights)
+        if (version == lastPlanVersion && planeWalls.isEmpty() && !planDirty && !heightsChanged) return
         planDirty = false
+        lastPlanHeights = heights
         lastPlanAtMs = now
         lastPlanVersion = version
         val hints = planeWalls
-        val rooms = _state.value.manualRooms
+        val roomRays = st.manualRoomRays
         planJob = viewModelScope.launch(Dispatchers.Default) {
             val snapshot = evidence.snapshot()
             val map = snapshot?.let { WallDensityExtractor.densityMap(it) }
-            // Gesetzte Räume an die Wanddichte anpassen; automatische Doppelungen ausblenden.
-            val manual = rooms.flatMap { RoomSnapper.snap(RoomPolygon.fromCorners(it), map) }
-            val auto = RoomSnapper.withoutDuplicates(FloorPlanBuilder.buildFromEvidence(snapshot, hints), manual)
+            // Ecken mit den aktuellen Höhen neu berechnen, unpassende Ecken entfernen,
+            // Räume an die Wanddichte anpassen; automatische Doppelungen und Möbel im Raum ausblenden.
+            val rooms = roomRays.map { project(it, heights.first, heights.second) }
+            val polygons = rooms.map { RoomPolygon.fromCorners(RoomSnapper.pruneCorners(it, map)) }
+            val snapped = polygons.map { RoomSnapper.snap(it, map) }
+            val manual = snapped.flatten()
+            val auto = RoomSnapper.withoutDuplicates(
+                FloorPlanBuilder.buildFromEvidence(snapshot, hints),
+                manual,
+                rooms = snapped.map { room -> room.map { it.a } },
+            )
             _state.update {
                 // Nur übernehmen, wenn sich die Räume inzwischen nicht geändert haben
-                if (it.manualRooms == rooms) it.copy(walls = auto, manualWalls = manual) else it.copy(walls = auto)
+                if (it.manualRoomRays == roomRays) {
+                    it.copy(walls = auto, manualWalls = manual, manualRooms = rooms)
+                } else {
+                    it.copy(walls = auto)
+                }
             }
         }
     }
 
     // ---------- Manuelles Hilfsmittel: Ecken anpeilen ----------
 
-    fun addCorner(p: Vec2?) {
-        if (p == null) return
-        _state.update { it.copy(corners = it.corners + p, hint = null) }
+    fun addCorner(ray: CornerRay?) {
+        if (ray == null) return
+        _state.update {
+            val rays = it.cornerRays + ray
+            it.copy(cornerRays = rays, corners = project(rays, it.floorY, it.ceilingY))
+        }
+    }
+
+    private fun project(rays: List<CornerRay>, floorY: Float?, ceilingY: Float?): List<Vec2> =
+        rays.mapNotNull { it.project(floorY, ceilingY) }
+
+    private fun heightsDiffer(a: Pair<Float?, Float?>, b: Pair<Float?, Float?>): Boolean {
+        fun d(x: Float?, y: Float?) = (x == null) != (y == null) || (x != null && y != null && kotlin.math.abs(x - y) > 0.01f)
+        return d(a.first, b.first) || d(a.second, b.second)
     }
 
     fun setHint(message: String?) {
@@ -166,7 +201,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun undoCorner() {
-        _state.update { it.copy(corners = it.corners.dropLast(1)) }
+        _state.update {
+            val rays = it.cornerRays.dropLast(1)
+            it.copy(cornerRays = rays, corners = project(rays, it.floorY, it.ceilingY))
+        }
     }
 
     /** 2 Ecken ergeben eine Wand, ab 3 Ecken einen geschlossenen Raum. */
@@ -179,12 +217,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 manualWalls = it.manualWalls + walls,
                 manualRooms = it.manualRooms + listOf(c),
+                manualRoomRays = it.manualRoomRays + listOf(it.cornerRays),
                 corners = emptyList(),
-                hint = if (walls.isEmpty()) {
-                    "Wände zu kurz (unter 0,5 m) – Ecken weiter auseinander setzen."
-                } else {
-                    "Raum übernommen: ${walls.size} Wände – wird an die Scandaten angepasst."
-                },
+                cornerRays = emptyList(),
+                hint = "Raum übernommen: ${walls.size} Wände – wird an die Scandaten angepasst.",
             )
         }
         planDirty = true
@@ -223,6 +259,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             walls = s.walls,
             manualWalls = s.manualWalls,
             manualRooms = s.manualRooms,
+            manualRoomRays = s.manualRoomRays,
             evidenceCellM = evidence.cellM,
             evidence = evidence.exportCells(),
             path = s.path,

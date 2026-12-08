@@ -5,6 +5,7 @@ import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.view.WindowManager
+import app.wlanheatmap.model.CornerRay
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.nn.SegmentationRunner
@@ -37,6 +38,8 @@ data class FrameInfo(
     val nnActive: Boolean,
     val floorY: Float?,
     val ceilingY: Float?,
+    /** true, sobald ARCore eine echte Bodenfläche gefunden hat (sonst ist die Bodenhöhe geschätzt). */
+    val floorDetected: Boolean = false,
 )
 
 /**
@@ -48,7 +51,7 @@ class ArScanner(
     private val activity: Activity,
     private val evidence: WallEvidence,
     private val onFrame: (FrameInfo) -> Unit,
-    private val onCorner: (Vec2?) -> Unit,
+    private val onCorner: (CornerRay?) -> Unit,
     private val onHint: (String?) -> Unit,
 ) : GLSurfaceView.Renderer {
 
@@ -201,6 +204,7 @@ class ArScanner(
                     nnActive = segmenter?.active == true,
                     floorY = floorY,
                     ceilingY = ceilingY(),
+                    floorDetected = haveFloorPlane,
                 ),
             )
         } catch (_: CameraNotAvailableException) {
@@ -238,7 +242,7 @@ class ArScanner(
     }
 
     /** Strahl durch die Bildschirmmitte, geschnitten mit der Boden- bzw. Deckenebene. */
-    private fun cornerFromRay(camera: Camera, mode: CornerMode): Vec2? {
+    private fun cornerFromRay(camera: Camera, mode: CornerMode): CornerRay? {
         val planeY = when (mode) {
             CornerMode.FLOOR -> floorY
             CornerMode.CEILING -> ceilingY()
@@ -252,7 +256,8 @@ class ArScanner(
         camera.getProjectionMatrix(proj, 0, 0.1f, 100f)
         camera.getViewMatrix(view, 0)
         val viewProj = Mat4.multiply(Mat4.toDouble(proj), Mat4.toDouble(view))
-        val hit = ViewRays(viewProj).ray(0.0, 0.0)?.hitHorizontalPlane(planeY.toDouble())
+        val ray = ViewRays(viewProj).ray(0.0, 0.0) ?: return null
+        val hit = ray.hitHorizontalPlane(planeY.toDouble())
         if (hit == null) {
             onHint(
                 if (mode == CornerMode.FLOOR) {
@@ -262,9 +267,20 @@ class ArScanner(
                 },
             )
         } else {
-            onHint(null)
+            onHint(
+                if (mode == CornerMode.FLOOR && !haveFloorPlane) {
+                    "Boden noch nicht erkannt – Ecke wird nachkorrigiert, sobald er erkannt ist."
+                } else {
+                    null
+                },
+            )
         }
-        return hit
+        if (hit == null) return null
+        return CornerRay(
+            ray.ox.toFloat(), ray.oy.toFloat(), ray.oz.toFloat(),
+            ray.dx.toFloat(), ray.dy.toFloat(), ray.dz.toFloat(),
+            ceiling = mode == CornerMode.CEILING,
+        )
     }
 
     private fun measureCeilingHeight(frame: Frame) {

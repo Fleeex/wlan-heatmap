@@ -15,6 +15,26 @@ data class WifiSample(
     val linkSpeedMbps: Int,
 )
 
+/**
+ * Angepeilte Ecke als Sichtstrahl (Kameraposition + Richtung). Die Position auf dem Grundriss wird
+ * erst beim Auswerten mit der dann bekannten Boden- bzw. Deckenhöhe berechnet – so werden Ecken
+ * automatisch korrigiert, wenn ARCore den Boden später genauer erkennt oder die Deckenhöhe nachträglich gesetzt wird.
+ */
+@Serializable
+data class CornerRay(
+    val ox: Float, val oy: Float, val oz: Float,
+    val dx: Float, val dy: Float, val dz: Float,
+    val ceiling: Boolean,
+) {
+    fun project(floorY: Float?, ceilingY: Float?): Vec2? {
+        val planeY = (if (ceiling) ceilingY else floorY) ?: return null
+        if (kotlin.math.abs(dy) < 1e-4f) return null
+        val t = (planeY - oy) / dy
+        if (t < 0.2f || t > 15f) return null
+        return Vec2(ox + t * dx, oz + t * dz)
+    }
+}
+
 /** Wand als Strecke im Grundriss. */
 @Serializable
 data class Wall(val a: Vec2, val b: Vec2)
@@ -32,6 +52,8 @@ data class ScanExport(
     val evidence: List<EvidenceCell> = emptyList(),
     /** Ursprünglich gesetzte Ecken je Raum. */
     val manualRooms: List<List<Vec2>> = emptyList(),
+    /** Sichtstrahlen der gesetzten Ecken je Raum. */
+    val manualRoomRays: List<List<CornerRay>> = emptyList(),
     /** Laufweg (alle 20 cm ein Punkt) – zeigt Drift und abgedeckte Bereiche. */
     val path: List<Vec2> = emptyList(),
     val diagnostics: ScanDiagnostics? = null,

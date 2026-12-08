@@ -9,14 +9,16 @@ import org.junit.Test
 
 class RoomSnapperTest {
     /** Wandpunkte eines echten Raums 4 × 3 m (0..4, 0..3) als Dichtekarte. */
-    private fun scannedRoom(): DensityMap {
+    private fun scannedRoom(
+        corners: List<Vec2> = listOf(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f)),
+        cam: Vec2 = Vec2(2f, 1.5f),
+    ): DensityMap {
         val ev = WallEvidence()
-        val corners = listOf(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f))
         repeat(6) {
             val pts = ArrayList<Float>()
-            for (i in 0 until 4) {
+            for (i in corners.indices) {
                 val a = corners[i]
-                val b = corners[(i + 1) % 4]
+                val b = corners[(i + 1) % corners.size]
                 val len = hypot(b.x - a.x, b.y - a.y)
                 var t = 0f
                 while (t < len) {
@@ -26,7 +28,7 @@ class RoomSnapperTest {
                 }
             }
             val arr = pts.toFloatArray()
-            ev.addPoints(arr, arr.size / 2, 2f, 1.5f, 1f, 0.3f)
+            ev.addPoints(arr, arr.size / 2, cam.x, cam.y, 1f, 0.3f)
         }
         return WallDensityExtractor.densityMap(ev.snapshot()!!)!!
     }
@@ -58,5 +60,29 @@ class RoomSnapperTest {
         val left = RoomSnapper.withoutDuplicates(auto, manual)
         assertEquals(1, left.size)
         assertTrue(left[0].a.x == 6f)
+    }
+
+    @Test
+    fun misplacedCornerInsideAWallIsRemoved() {
+        // Wie im echten Scan: eine Ecke 40 cm innerhalb der oberen Wand erzeugt eine V-Kerbe
+        val corners = listOf(Vec2(0f, 0f), Vec2(1.8f, 0.4f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f))
+        val pruned = RoomSnapper.pruneCorners(corners, scannedRoom())
+        assertEquals(4, pruned.size)
+        assertTrue(pruned.none { it == Vec2(1.8f, 0.4f) })
+    }
+
+    @Test
+    fun realLShapeCornerIsKept() {
+        val l = listOf(Vec2(0f, 0f), Vec2(5f, 0f), Vec2(5f, 2f), Vec2(2f, 2f), Vec2(2f, 4f), Vec2(0f, 4f))
+        val pruned = RoomSnapper.pruneCorners(l, scannedRoom(l, cam = Vec2(1f, 1f)))
+        assertEquals(6, pruned.size)
+    }
+
+    @Test
+    fun furnitureWallInsideRoomIsHidden() {
+        val manual = room(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f))
+        val sofa = Wall(Vec2(1.5f, 1.2f), Vec2(2.3f, 1.6f))
+        val left = RoomSnapper.withoutDuplicates(listOf(sofa), manual, rooms = listOf(manual.map { it.a }))
+        assertTrue(left.isEmpty())
     }
 }
