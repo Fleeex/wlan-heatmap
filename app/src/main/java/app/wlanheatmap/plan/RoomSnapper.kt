@@ -29,6 +29,8 @@ object RoomSnapper {
     private const val PRUNE_RATIO = 0.6f
     private const val INSIDE_MARGIN_M = 0.3f
     private const val BEHIND_MAX_M = 1.5f
+    private const val OFF_AXIS_DEG = 12.0
+    private const val OFF_AXIS_MAX_LEN_M = 3f
     private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
 
     fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> {
@@ -204,6 +206,37 @@ object RoomSnapper {
                 overlap >= 0.5f * lw
             }
         }
+    }
+
+    /**
+     * Aufräumen der automatischen Wände, sobald gesetzte Räume existieren (abgestimmt am 4. echten Scan):
+     *  - innerhalb eines gesetzten Raums gibt es keine Wände (dort sind es Möbel),
+     *  - Wände hinter einer Raumwand (durch Glas gemessen) fallen weg,
+     *  - kurze Stücke, die schräg zu den Achsen des Raums stehen, fallen weg. Lange 45°-Wände bleiben.
+     */
+    fun cleanAutoWalls(auto: List<Wall>, roomWalls: List<Wall>, rooms: List<List<Vec2>>): List<Wall> {
+        val polys = rooms.filter { it.size >= 3 }
+        if (roomWalls.isEmpty()) return auto
+        val angles = roomWalls.map { kotlin.math.atan2((it.b.y - it.a.y).toDouble(), (it.b.x - it.a.x).toDouble()) }
+        val theta0 = AngleSnap.dominant(angles.toDoubleArray(), DoubleArray(roomWalls.size) { length(roomWalls[it]).toDouble() })
+        val kept = auto.filterNot { w ->
+            val mid = Vec2((w.a.x + w.b.x) / 2, (w.a.y + w.b.y) / 2)
+            if (polys.any { inside(mid, it) }) return@filterNot true
+            val len = length(w)
+            if (len >= OFF_AXIS_MAX_LEN_M) return@filterNot false
+            val a = kotlin.math.atan2((w.b.y - w.a.y).toDouble(), (w.b.x - w.a.x).toDouble())
+            val dev90 = Math.toDegrees(abs(deviation(a - theta0, Math.PI / 2)))
+            val dev45 = Math.toDegrees(abs(deviation(a - theta0, Math.PI / 4)))
+            dev90 > OFF_AXIS_DEG && !(dev45 <= 6.0 && len >= 2f)
+        }
+        return withoutThroughWindowWalls(kept, roomWalls, polys)
+    }
+
+    private fun deviation(a: Double, step: Double): Double {
+        var d = a % step
+        if (d >= step / 2) d -= step
+        if (d < -step / 2) d += step
+        return d
     }
 
     private fun inside(p: Vec2, poly: List<Vec2>): Boolean {

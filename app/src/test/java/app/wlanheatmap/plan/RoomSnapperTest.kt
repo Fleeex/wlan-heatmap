@@ -94,4 +94,14 @@ class RoomSnapperTest {
         val left = RoomSnapper.withoutThroughWindowWalls(listOf(behind, otherRoom), manual, listOf(manual.map { it.a }))
         assertEquals(listOf(otherRoom), left)
     }
+
+    @Test
+    fun crookedStubsAndWallsInsideRoomAreRemovedButAlignedNeighbourStays() {
+        val manual = room(Vec2(0f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0f, 3f))
+        val inside = Wall(Vec2(1f, 1f), Vec2(2f, 1.2f))
+        val stub = Wall(Vec2(4f, 1f), Vec2(4.8f, 1.6f)) // 37° schräg, 1 m lang
+        val neighbour = Wall(Vec2(6f, -1f), Vec2(6f, 3f)) // achsparallel, gehört zum Nachbarraum
+        val left = RoomSnapper.cleanAutoWalls(listOf(inside, stub, neighbour), manual, listOf(manual.map { it.a }))
+        assertEquals(listOf(neighbour), left)
+    }
 }

@@ -229,7 +229,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             }
             val roomWalls = builtRooms.flatMap { it.walls }
             val polys = builtRooms.filter { it.corners.size >= 3 }.map { it.corners }
-            val auto = RoomSnapper.withoutThroughWindowWalls(
+            val auto = RoomSnapper.cleanAutoWalls(
                 RoomSnapper.withoutDuplicates(FloorPlanBuilder.buildFromEvidence(snapshot, hints), roomWalls, rooms = polys),
                 roomWalls,
                 polys,
