@@ -38,7 +38,7 @@ fun UpdateBanner(
                     text = when (state) {
                         is UpdateState.Checking -> "Suche nach Updates …"
                         is UpdateState.UpToDate -> "Die App ist aktuell (Build ${state.build})."
-                        is UpdateState.Available -> "Update verfügbar (Build ${state.info.build})."
+                        is UpdateState.Available -> "Update verfügbar: Build ${state.info.build} (installiert: Build ${state.installed})."
                         is UpdateState.Downloading -> "Lade Update … ${(state.progress * 100).toInt()} %"
                         is UpdateState.Ready ->
                             if (state.needsPermission) {

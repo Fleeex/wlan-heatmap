@@ -13,7 +13,7 @@ sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
     data class UpToDate(val build: Int) : UpdateState
-    data class Available(val info: UpdateInfo) : UpdateState
+    data class Available(val info: UpdateInfo, val installed: Int) : UpdateState
     data class Downloading(val progress: Float) : UpdateState
     data class Ready(val file: File, val needsPermission: Boolean = false) : UpdateState
     data class Error(val message: String) : UpdateState
@@ -32,7 +32,7 @@ class UpdateViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = try {
                 val latest = Updater.fetchLatest()
                 when {
-                    latest != null && latest.build > current -> UpdateState.Available(latest)
+                    latest != null && latest.build > current -> UpdateState.Available(latest, current)
                     manual -> UpdateState.UpToDate(current)
                     else -> UpdateState.Idle
                 }

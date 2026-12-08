@@ -3,17 +3,22 @@ package app.wlanheatmap.ui
 import android.app.Activity
 import android.opengl.GLSurfaceView
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -22,7 +27,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.unit.dp
@@ -40,6 +47,7 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
     val activity = LocalContext.current as Activity
     val lifecycleOwner = LocalLifecycleOwner.current
     var mode by remember { mutableStateOf(CornerMode.FLOOR) }
+    var details by remember { mutableStateOf(false) }
     val scanner = remember {
         ArScanner(
             activity = activity,
@@ -85,90 +93,115 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
 
     Box(modifier.fillMaxSize()) {
         AndroidView(factory = { glView }, modifier = Modifier.fillMaxSize())
+        Crosshair(Modifier.fillMaxSize())
 
-        // Fadenkreuz zum Anpeilen von Ecken
-        Canvas(Modifier.fillMaxSize()) {
-            val c = center
-            val len = 18f
-            drawLine(Color.White, c.copy(x = c.x - len), c.copy(x = c.x + len), strokeWidth = 3f)
-            drawLine(Color.White, c.copy(y = c.y - len), c.copy(y = c.y + len), strokeWidth = 3f)
-        }
-
+        // Oben links: eine Statuszeile, Details nur auf Tipp
         Surface(
-            modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
+            modifier = Modifier.align(Alignment.TopStart).padding(10.dp).clickable { details = !details },
             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
             shape = MaterialTheme.shapes.medium,
         ) {
-            Column(Modifier.padding(12.dp)) {
-                Text(state.ssid ?: "WLAN: –", style = MaterialTheme.typography.titleSmall)
-                Text("Signal: ${state.rssiDbm?.let { "$it dBm" } ?: "–"}")
-                Text("Messpunkte: ${state.samples.size}   Wände: ${state.walls.size + state.manualWalls.size}")
-                Text("Tiefenerfassung: ${if (state.depthActive) "aktiv" else "nicht verfügbar / wartet"}")
-                Text("KI-Erkennung: ${if (state.nnActive) "aktiv" else "nicht verfügbar / wartet"}")
+            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
                 Text(
-                    "Decke: ${
-                        if (state.floorY != null && state.ceilingY != null) {
+                    (
+                        state.arError ?: if (!state.tracking) {
+                            "Suche Umgebung … Kamera langsam bewegen"
+                        } else {
+                            "${state.rssiDbm?.let { "$it dBm" } ?: "– dBm"} · ${state.samples.size} Punkte"
+                        }
+                        ) + if (details) " ▴" else " ▾",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+                if (details) {
+                    Text(state.ssid ?: "WLAN: –", style = MaterialTheme.typography.bodySmall)
+                    Text("Wände: ${state.walls.size + state.manualWalls.size}", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Tiefe: ${if (state.depthActive) "aktiv" else "–"}  ·  KI: ${if (state.nnActive) "aktiv" else "–"}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(
+                        "Decke: " + if (state.floorY != null && state.ceilingY != null) {
                             "%.2f m".format(state.ceilingY - state.floorY)
                         } else {
                             "unbekannt"
-                        }
-                    }",
-                )
-                Text(
-                    when {
-                        state.arError != null -> state.arError
-                        state.tracking -> "Tracking aktiv"
-                        else -> "Suche Umgebung … Kamera langsam bewegen"
-                    },
-                )
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedButton(onClick = { scanner.requestMeasureCeiling() }, enabled = state.tracking) {
+                        Text("Deckenhöhe messen")
+                    }
+                }
             }
         }
 
-        Surface(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-            shape = MaterialTheme.shapes.medium,
+        // Oben rechts: Live-Karte
+        MiniPlan(state, Modifier.align(Alignment.TopEnd).padding(10.dp).size(130.dp))
+
+        // Unten: Hinweis + Bedienung (liegt unterhalb des Fadenkreuzes)
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Column(Modifier.padding(8.dp)) {
-                state.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
-                Text(
-                    "Ecken gesetzt: ${state.corners.size} – Fadenkreuz auf die Ecke richten",
-                    style = MaterialTheme.typography.bodySmall,
-                )
-                Row {
-                    FilterChip(
-                        selected = mode == CornerMode.FLOOR,
-                        onClick = { mode = CornerMode.FLOOR },
-                        label = { Text("Bodenecke") },
-                    )
-                    FilterChip(
-                        selected = mode == CornerMode.CEILING,
-                        onClick = { mode = CornerMode.CEILING },
-                        label = { Text("Deckenecke") },
-                        modifier = Modifier.padding(start = 8.dp),
-                    )
-                    OutlinedButton(
-                        onClick = { scanner.requestMeasureCeiling() },
-                        enabled = state.tracking,
-                        modifier = Modifier.padding(start = 8.dp),
-                    ) { Text("Deckenhöhe") }
-                }
-                Row {
-                    Button(onClick = { scanner.requestCorner(mode) }, enabled = state.tracking) {
-                        Text("Ecke setzen")
+            state.hint?.let {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                    shape = MaterialTheme.shapes.small,
+                    modifier = Modifier.padding(bottom = 6.dp),
+                ) { Text(it, Modifier.padding(8.dp), style = MaterialTheme.typography.bodySmall) }
+            }
+            Surface(
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                shape = MaterialTheme.shapes.medium,
+            ) {
+                Column(Modifier.padding(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = mode == CornerMode.FLOOR,
+                            onClick = { mode = CornerMode.FLOOR },
+                            label = { Text("Boden") },
+                        )
+                        FilterChip(
+                            selected = mode == CornerMode.CEILING,
+                            onClick = { mode = CornerMode.CEILING },
+                            label = { Text("Decke") },
+                        )
+                        Text("Ecken: ${state.corners.size}", style = MaterialTheme.typography.labelLarge)
                     }
-                    OutlinedButton(
-                        onClick = { vm.closeRoom() },
-                        enabled = state.corners.size >= 2,
-                        modifier = Modifier.padding(start = 8.dp),
-                    ) { Text("Abschließen") }
-                    OutlinedButton(
-                        onClick = { vm.undoCorner() },
-                        enabled = state.corners.isNotEmpty(),
-                        modifier = Modifier.padding(start = 8.dp),
-                    ) { Text("Zurück") }
+                    Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { scanner.requestCorner(mode) },
+                            enabled = state.tracking,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Ecke setzen") }
+                        OutlinedButton(
+                            onClick = { vm.closeRoom() },
+                            enabled = state.corners.size >= 2,
+                            modifier = Modifier.weight(1f),
+                        ) { Text("Fertig") }
+                        TextButton(onClick = { vm.undoCorner() }, enabled = state.corners.isNotEmpty()) { Text("↩") }
+                    }
                 }
             }
         }
+    }
+}
+
+/** Fadenkreuz mit dunkler Kontur, damit es auf hellen und dunklen Wänden erkennbar bleibt. */
+@Composable
+private fun Crosshair(modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val c = center
+        val ring = 16.dp.toPx()
+        val inner = 8.dp.toPx()
+        val outer = 36.dp.toPx()
+        val dirs = listOf(Offset(1f, 0f), Offset(-1f, 0f), Offset(0f, 1f), Offset(0f, -1f))
+        fun draw(color: Color, width: Float) {
+            drawCircle(color, radius = ring, center = c, style = Stroke(width))
+            dirs.forEach { d -> drawLine(color, c + d * (ring + inner / 2), c + d * outer, strokeWidth = width) }
+        }
+        draw(Color.Black, 6.dp.toPx())
+        draw(Color.White, 3.dp.toPx())
+        drawCircle(Color.Black, radius = 5.dp.toPx(), center = c)
+        drawCircle(Color.Red, radius = 3.dp.toPx(), center = c)
     }
 }
