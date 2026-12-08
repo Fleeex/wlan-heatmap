@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -25,3 +28,14 @@ jobs:
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/app-debug.apk
+      - name: APK als Release veröffentlichen
+        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk wlan-heatmap-debug.apk
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest wlan-heatmap-debug.apk \
+            --title "Aktueller Debug-Build" \
+            --notes "Automatisch gebaut aus ${{ github.sha }}. Debug-signierte APK zum Testen." \
+            --target ${{ github.sha }}
