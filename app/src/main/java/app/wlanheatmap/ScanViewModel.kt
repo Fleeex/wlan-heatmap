@@ -96,6 +96,8 @@ data class ScanUiState(
     /** Beim Laden einer Etage: Deckenhöhe an den Scanner geben. */
     val pendingCeilingHeight: Float? = null,
     val lastSavedMs: Long = 0L,
+    /** Ecken-Kandidaten aus der Kanten-Triangulation (Sitzungs-Koordinaten). */
+    val edgePeaks: List<app.wlanheatmap.plan.CornerPeak> = emptyList(),
 ) {
     val manualWalls: List<Wall> get() = rooms.flatMap { it.walls }
     val totalAreaM2: Float get() = rooms.sumOf { it.areaM2.toDouble() }.toFloat()
@@ -110,6 +112,10 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Kumulierte Wandbeweise in Sitzungs-Koordinaten; wird vom ArScanner befüllt. */
     val evidence = WallEvidence()
+
+    /** Triangulierte senkrechte Kanten und zusätzliche Bildauswertung (Kanten, KI-Tiefe, Stereo). */
+    val edges = app.wlanheatmap.plan.EdgeEvidence()
+    val vision = app.wlanheatmap.vision.VisionPipeline(evidence, edges)
 
     private var project: Project
     private var floorIndex = 0
@@ -227,6 +233,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         planJob = viewModelScope.launch(Dispatchers.Default) {
             val snapshot = evidence.snapshot()
             val map = snapshot?.let { WallDensityExtractor.densityMap(it) }
+            val peaks = edges.peaks()
 
             val builtRooms = rooms.map { sr ->
                 // Gemessene Ecken + Unsicherheit: aus den Strahlen (aktuelle Höhen) oder gespeichert
@@ -243,7 +250,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                     Room(sr.id, sr.name, sr.fixed.orEmpty())
                 } else {
                     val poly = RoomPolygon.fromCorners(RoomSnapper.pruneCorners(pts, map))
-                    val opt = RoomSnapper.optimize(poly, map, pts, sig)
+                    val opt = RoomSnapper.optimize(poly, map, pts, sig, peaks)
                     Room(
                         sr.id, sr.name,
                         if (opt.size == 1) listOf(opt[0].a, opt[0].b) else opt.map { it.a },
@@ -259,6 +266,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 polys,
             )
             val allWalls = roomWalls + auto
+            vision.maybeSweep(allWalls, heights.first)
             val manualOpenings = openings.mapNotNull { so ->
                 val ends = so.fixed ?: run {
                     val r0 = so.rays?.getOrNull(0)
@@ -284,9 +292,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 _state.update {
                     if (sessionRooms == rooms && sessionOpenings == openings) {
-                        it.copy(rooms = builtRooms, walls = auto, openings = allOpenings)
+                        it.copy(rooms = builtRooms, walls = auto, openings = allOpenings, edgePeaks = peaks)
                     } else {
-                        it.copy(walls = auto)
+                        it.copy(walls = auto, edgePeaks = peaks)
                     }
                 }
                 alignResults?.let { onAlignResults(it) }
@@ -538,6 +546,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private fun startFloor(index: Int) {
         floorIndex = index
         evidence.clear()
+        vision.clear()
         sessionRooms = emptyList()
         sessionOpenings = emptyList()
         pendingOpeningRay = null
@@ -659,6 +668,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     override fun onCleared() {
         saveNow()
         wifi.close()
+        vision.close()
     }
 
     private companion object {

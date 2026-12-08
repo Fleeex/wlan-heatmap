@@ -60,6 +60,16 @@ object DepthCollector {
     private var windowBuf = FloatArray(0)
     private val m = FloatArray(16)
 
+    // Zuverlässige Tiefenwerte des letzten Bilds (normierte Bildkoordinaten) – zum Skalieren der KI-Tiefe
+    private var sampleU = FloatArray(0)
+    private var sampleV = FloatArray(0)
+    private var sampleD = FloatArray(0)
+    private var sampleN = 0
+
+    fun lastSamples() = app.wlanheatmap.vision.DepthSamples(
+        sampleU.copyOf(sampleN), sampleV.copyOf(sampleN), sampleD.copyOf(sampleN), sampleN,
+    )
+
     private fun ensure(n: Int) {
         if (px.size >= n) return
         px = FloatArray(n); py = FloatArray(n); pz = FloatArray(n); pd = FloatArray(n); pc = IntArray(n)
@@ -114,6 +124,10 @@ object DepthCollector {
             val pose = camera.pose
             pose.toMatrix(m, 0) // spaltenweise 4x4: Kamera -> Welt
 
+            if (sampleU.size < w * h) {
+                sampleU = FloatArray(w * h); sampleV = FloatArray(w * h); sampleD = FloatArray(w * h)
+            }
+            sampleN = 0
             // Durchgang 1: alle gültigen Pixel in Weltkoordinaten
             for (v in 0 until h) {
                 for (u in 0 until w) {
@@ -134,6 +148,12 @@ object DepthCollector {
                     pz[k] = m[2] * lx + m[6] * ly + m[10] * lz + m[14]
                     pd[k] = d
                     pc[k] = c
+                    if (c >= 180 && (u + v) % 2 == 0) {
+                        sampleU[sampleN] = (u + 0.5f) / w
+                        sampleV[sampleN] = (v + 0.5f) / h
+                        sampleD[sampleN] = d
+                        sampleN++
+                    }
                 }
             }
 

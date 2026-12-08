@@ -30,8 +30,8 @@ jobs:
         id: model-cache
         uses: actions/cache@v4
         with:
-          path: app/src/main/assets/segformer_ade_b0.onnx
-          key: model-${{ hashFiles('scripts/fetch_model.sh') }}
+          path: app/src/main/assets
+          key: models-${{ hashFiles('scripts/fetch_model.sh') }}
       - name: KI-Modell laden
         if: steps.model-cache.outputs.cache-hit != 'true'
         run: ./scripts/fetch_model.sh

@@ -64,6 +64,8 @@ fun MiniPlan(state: ScanUiState, modifier: Modifier = Modifier) {
             }
             state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 4.dp.toPx(), center = map(it)) }
             state.pendingOpening?.let { drawCircle(Color(0xFF81C784), radius = 5.dp.toPx(), center = map(it)) }
+            // Ecken-Kandidaten aus den senkrechten Kanten
+            state.edgePeaks.take(30).forEach { drawCircle(Color.Yellow, radius = 2.5.dp.toPx(), center = map(it.pos)) }
             state.position?.let { drawCircle(Color.Cyan, radius = 5.dp.toPx(), center = map(it)) }
         }
     }

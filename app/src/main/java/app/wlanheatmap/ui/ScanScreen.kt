@@ -67,6 +67,7 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
         ArScanner(
             activity = activity,
             evidence = vm.evidence,
+            vision = vm.vision,
             onFrame = { vm.onFrame(it) },
             onCorner = { vm.onAimed(it) },
             onHint = { vm.setHint(it) },
@@ -88,6 +89,15 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
         state.pendingCeilingHeight?.let {
             scanner.setCeilingHeight(it)
             vm.ceilingHeightConsumed()
+        }
+    }
+
+    // KI-Tiefenmodell im Hintergrund laden (einmal pro App-Start)
+    LaunchedEffect(Unit) {
+        if (vm.vision.mono == null) {
+            vm.vision.mono = withContext(Dispatchers.Default) {
+                app.wlanheatmap.vision.MonoDepthRunner.create(activity.applicationContext)
+            }
         }
     }
 
@@ -128,7 +138,9 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                     debugBitmap = android.graphics.Bitmap.createBitmap(m.pixels, m.w, m.h, android.graphics.Bitmap.Config.ARGB_8888)
                         .asImageBitmap()
                 }
-                depthStats = "Wandpunkte ${DepthCollector.lastWallPoints} · schräg ${DepthCollector.lastRejectedNormal} · Höhe ${DepthCollector.lastRejectedHeight}"
+                depthStats = "Tiefe: ${DepthCollector.lastWallPoints} Wandpunkte · ${DepthCollector.lastRejectedNormal} schräg · ${DepthCollector.lastRejectedHeight} Höhe\n" +
+                    "Kanten: ${vm.vision.lastEdges} im Bild, ${vm.edges.bearings} gesamt · Schlüsselbilder ${vm.vision.keyframes.size}\n" +
+                    "KI-Tiefe: ${if (vm.vision.mono == null) "nicht geladen" else vm.vision.monoState} · Stereo: ${vm.vision.stereoWalls} Wände bestätigt"
                 kotlinx.coroutines.delay(400)
             }
             debugBitmap = null

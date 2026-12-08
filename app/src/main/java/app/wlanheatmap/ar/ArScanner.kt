@@ -50,6 +50,7 @@ data class FrameInfo(
 class ArScanner(
     private val activity: Activity,
     private val evidence: WallEvidence,
+    private val vision: app.wlanheatmap.vision.VisionPipeline? = null,
     private val onFrame: (FrameInfo) -> Unit,
     private val onCorner: (CornerRay?) -> Unit,
     private val onHint: (String?) -> Unit,
@@ -186,11 +187,25 @@ class ArScanner(
 
             val fy = floorY
             if (fy != null) {
-                if (depthSupported && frameCount++ % 3 == 0) {
+                val fc = frameCount++
+                var depthThisFrame = false
+                if (depthSupported && fc % 3 == 0) {
                     if (DepthCollector.collect(frame, camera, fy, evidence, segmenter?.snapshot, ceilingY())) {
                         lastDepthOkMs = android.os.SystemClock.elapsedRealtime()
+                        depthThisFrame = true
                     }
                     depthActive = android.os.SystemClock.elapsedRealtime() - lastDepthOkMs < 2000
+                }
+                // Zusätzliche Bildauswertung (Kanten, Schlüsselbilder, KI-Tiefe) etwa 5× pro Sekunde
+                val v = vision
+                if (v != null && fc % 6 == 0) {
+                    val wantMono = depthThisFrame && v.wantsMono
+                    FrameGrabber.grab(frame, camera, v.wantsGray, wantMono)?.let { g ->
+                        if (g.gray != null && g.grayView != null) v.onGray(g.gray, g.grayView)
+                        if (g.mono != null && g.monoView != null) {
+                            v.onMono(g.mono, g.monoView, DepthCollector.lastSamples(), fy, ceilingY(), segmenter?.snapshot)
+                        }
+                    }
                 }
                 segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), evidence)
             }

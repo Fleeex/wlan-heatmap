@@ -33,6 +33,7 @@ object RoomSnapper {
     private const val OFF_AXIS_MAX_LEN_M = 3f
     private const val TRIM_M = 0.15f
     private const val K_DATA = 4f
+    private const val K_CORNER = 2f
     private const val SUPPORT_D0 = 8f
     private const val ROT_SIGMA_DEG = 3.0
     private const val MIN_SIGMA_M = 0.04f
@@ -54,7 +55,13 @@ object RoomSnapper {
      * Ausgangspunkt sind immer die gemessenen Ecken; das Ergebnis hängt nur von ihnen und den
      * gesammelten Daten ab und konvergiert, statt sich aufzuschaukeln.
      */
-    fun optimize(walls: List<Wall>, map: DensityMap?, measured: List<Vec2>, sigmas: List<Float>): List<Wall> {
+    fun optimize(
+        walls: List<Wall>,
+        map: DensityMap?,
+        measured: List<Vec2>,
+        sigmas: List<Float>,
+        peaks: List<CornerPeak> = emptyList(),
+    ): List<Wall> {
         if (map == null || walls.isEmpty()) return walls
         val closed = walls.size >= 3 && walls.indices.all { i ->
             dist(walls[i].b, walls[(i + 1) % walls.size].a) < 1e-3f
@@ -85,9 +92,37 @@ object RoomSnapper {
             }
             rot += ROT_STEP_DEG
         }
+        val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(bestRot)) }
+
+        // Ecken-Term (triangulierte senkrechte Kanten): koppelt benachbarte Wände, deshalb
+        // Koordinatenabstieg – jede Wand wird mit festgehaltenen Nachbarn neu optimiert.
+        if (closed && peaks.isNotEmpty()) {
+            val n = rotated.size
+            repeat(2) {
+                for (i in 0 until n) {
+                    val prev = shift(rotated[(i - 1 + n) % n], bestOffsets[(i - 1 + n) % n])
+                    val next = shift(rotated[(i + 1) % n], bestOffsets[(i + 1) % n])
+                    val range = (3 * wallSigma[i]).coerceIn(0.1f, MAX_RANGE_M)
+                    var bo = bestOffsets[i]
+                    var be = Float.MAX_VALUE
+                    var off = -range
+                    while (off <= range + 1e-6f) {
+                        val w = shift(rotated[i], off)
+                        var e = energyAt(rotated[i], map, wallSigma[i], off)
+                        intersect(prev, w)?.let { e -= K_CORNER * EdgeEvidence.attraction(it, peaks) }
+                        intersect(w, next)?.let { e -= K_CORNER * EdgeEvidence.attraction(it, peaks) }
+                        if (e < be - 1e-5f) {
+                            be = e
+                            bo = off
+                        }
+                        off += SHIFT_STEP_M
+                    }
+                    bestOffsets[i] = bo
+                }
+            }
+        }
         if (abs(bestRot) < 1e-9 && bestOffsets.all { it == 0f }) return walls
 
-        val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(bestRot)) }
         val shifted = rotated.mapIndexed { i, w -> shift(w, bestOffsets[i]) }
         if (!closed) return shifted
 
@@ -113,11 +148,7 @@ object RoomSnapper {
         var bestE = Float.MAX_VALUE
         var off = -range
         while (off <= range + 1e-6f) {
-            val c = map.meanAlong(ax, az, bx, bz, off)
-            val side = max(map.meanAlong(ax, az, bx, bz, off + SIDE_M), map.meanAlong(ax, az, bx, bz, off - SIDE_M))
-            val contrast = max(0f, c - side)
-            val support = contrast / (contrast + SUPPORT_D0)
-            val e = -K_DATA * support + 0.5f * (off / sigma) * (off / sigma)
+            val e = dataEnergy(map, ax, az, bx, bz, off, sigma)
             if (e < bestE - 1e-5f || (abs(e - bestE) <= 1e-5f && abs(off) < abs(bestOff))) {
                 bestE = e
                 bestOff = off
@@ -125,6 +156,23 @@ object RoomSnapper {
             off += SHIFT_STEP_M
         }
         return bestOff to bestE
+    }
+
+    private fun dataEnergy(map: DensityMap, ax: Float, az: Float, bx: Float, bz: Float, off: Float, sigma: Float): Float {
+        val c = map.meanAlong(ax, az, bx, bz, off)
+        val side = max(map.meanAlong(ax, az, bx, bz, off + SIDE_M), map.meanAlong(ax, az, bx, bz, off - SIDE_M))
+        val contrast = max(0f, c - side)
+        val support = contrast / (contrast + SUPPORT_D0)
+        return -K_DATA * support + 0.5f * (off / sigma) * (off / sigma)
+    }
+
+    /** Energie einer Wand bei Verschiebung [off] (ohne Ecken-Term). */
+    private fun energyAt(w: Wall, map: DensityMap, sigma: Float, off: Float): Float {
+        val len = length(w)
+        if (len < 2 * TRIM_M + 0.2f) return 0.5f * (off / sigma) * (off / sigma)
+        val ux = (w.b.x - w.a.x) / len
+        val uz = (w.b.y - w.a.y) / len
+        return dataEnergy(map, w.a.x + ux * TRIM_M, w.a.y + uz * TRIM_M, w.b.x - ux * TRIM_M, w.b.y - uz * TRIM_M, off, sigma)
     }
 
     private fun sigmaNear(p: Vec2, measured: List<Vec2>, sigmas: List<Float>): Float {
