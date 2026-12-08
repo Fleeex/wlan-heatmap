@@ -1,5 +1,7 @@
 package app.wlanheatmap.ar
 
+import app.wlanheatmap.nn.Seg
+import app.wlanheatmap.nn.SegSnapshot
 import app.wlanheatmap.plan.OccupancyGrid
 import com.google.ar.core.Camera
 import com.google.ar.core.Frame
@@ -18,7 +20,13 @@ object DepthCollector {
     private const val MAX_HEIGHT_M = 2.2f
 
     /** @return true, wenn ein Tiefenbild verarbeitet wurde. */
-    fun collect(frame: Frame, camera: Camera, floorY: Float, grid: OccupancyGrid): Boolean {
+    fun collect(
+        frame: Frame,
+        camera: Camera,
+        floorY: Float,
+        grid: OccupancyGrid,
+        segmentation: SegSnapshot? = null,
+    ): Boolean {
         val depth = try {
             frame.acquireRawDepthImage16Bits()
         } catch (_: NotYetAvailableException) {
@@ -68,6 +76,11 @@ object DepthCollector {
                     val world = pose.transformPoint(local)
                     val height = world[1] - floorY
                     if (height < MIN_HEIGHT_M || height > MAX_HEIGHT_M) continue
+                    // Möbel (laut KI) sind keine Wand.
+                    if (segmentation != null) {
+                        val cls = segmentation.classAt(world[0], world[1], world[2])
+                        if (cls != null && Seg.isFurniture(cls)) continue
+                    }
                     out[2 * n] = world[0]
                     out[2 * n + 1] = world[2]
                     n++

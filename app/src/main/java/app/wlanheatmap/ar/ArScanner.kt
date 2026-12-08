@@ -7,36 +7,51 @@ import android.opengl.GLSurfaceView
 import android.view.WindowManager
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
+import app.wlanheatmap.nn.SegmentationRunner
+import app.wlanheatmap.plan.Mat4
 import app.wlanheatmap.plan.OccupancyGrid
+import app.wlanheatmap.plan.ViewRays
 import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Camera
 import com.google.ar.core.Config
 import com.google.ar.core.DepthPoint
+import com.google.ar.core.Frame
 import com.google.ar.core.Plane
 import com.google.ar.core.Point
 import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.google.ar.core.exceptions.CameraNotAvailableException
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 
-/** Ein Frame-Ergebnis: Kameraposition in der Draufsicht plus erkannte Wandebenen. */
+enum class CornerMode { FLOOR, CEILING }
+
+/** Ein Frame-Ergebnis: Kameraposition in der Draufsicht, Ebenen, Status der Sensoren, Raumhöhen. */
 data class FrameInfo(
     val tracking: Boolean,
     val position: Vec2?,
     val planeWalls: List<Wall>,
     val depthActive: Boolean,
+    val nnActive: Boolean,
+    val floorY: Float?,
+    val ceilingY: Float?,
 )
 
 /**
- * Kapselt die ARCore-Session (Kamera + Gyroskop/IMU), rendert das Kamerabild und sammelt
- * Wandpunkte aus dem Tiefenbild in [grid]. [onFrame] und [onHit] laufen auf dem GL-Thread.
+ * Kapselt die ARCore-Session (Kamera + Gyroskop/IMU), rendert das Kamerabild, sammelt Wandpunkte
+ * aus dem Tiefenbild ([depthGrid]) und aus der KI-Segmentierung ([nnGrid]).
+ * Alle Callbacks laufen auf dem GL-Thread.
  */
 class ArScanner(
     private val activity: Activity,
-    private val grid: OccupancyGrid,
+    private val depthGrid: OccupancyGrid,
+    private val nnGrid: OccupancyGrid,
+    private val segmenter: SegmentationRunner?,
     private val onFrame: (FrameInfo) -> Unit,
-    private val onHit: (Vec2?) -> Unit,
+    private val onCorner: (Vec2?) -> Unit,
+    private val onHint: (String?) -> Unit,
 ) : GLSurfaceView.Renderer {
 
     private var session: Session? = null
@@ -51,7 +66,11 @@ class ArScanner(
     private var frameCount = 0
     private var floorY: Float? = null
     private var haveFloorPlane = false
-    private val hitRequested = AtomicBoolean(false)
+    private var ceilingDetectedY: Float? = null
+    private var ceilingManualY: Float? = null
+
+    private val pendingCorner = AtomicReference<CornerMode?>(null)
+    private val measureCeiling = AtomicBoolean(false)
 
     /** Gibt eine Fehlermeldung zurück, wenn ARCore nicht gestartet werden kann. */
     fun onResume(): String? {
@@ -94,11 +113,17 @@ class ArScanner(
     fun close() {
         session?.close()
         session = null
+        segmenter?.close()
     }
 
-    /** Peilt die Bildschirmmitte an; das Ergebnis kommt über [onHit]. */
-    fun requestCornerHit() {
-        hitRequested.set(true)
+    /** Peilt mit dem Fadenkreuz eine Boden- oder Deckenecke an; das Ergebnis kommt über [onCorner]. */
+    fun requestCorner(mode: CornerMode) {
+        pendingCorner.set(mode)
+    }
+
+    /** Misst die Deckenhöhe, indem das Fadenkreuz auf die Decke zeigt. */
+    fun requestMeasureCeiling() {
+        measureCeiling.set(true)
     }
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -130,29 +155,43 @@ class ArScanner(
             background.draw(frame)
             val camera = frame.camera
             if (camera.trackingState != TrackingState.TRACKING) {
-                onFrame(FrameInfo(false, null, emptyList(), depthActive))
+                onFrame(FrameInfo(false, null, emptyList(), depthActive, segmenter?.active == true, floorY, ceilingY()))
                 return
             }
             val pose = camera.pose
             val planes = s.getAllTrackables(Plane::class.java)
             updateFloorHeight(planes, pose.ty())
+            floorY?.let { updateCeilingHeight(planes, it) }
 
-            if (depthSupported && frameCount++ % 3 == 0) {
-                // Ohne erkannten Boden nur mit grober Schätzung arbeiten, bis eine Bodenebene da ist.
-                val fy = floorY
-                if (fy != null) depthActive = DepthCollector.collect(frame, camera, fy, grid)
+            val fy = floorY
+            if (fy != null) {
+                if (depthSupported && frameCount++ % 3 == 0) {
+                    depthActive = DepthCollector.collect(frame, camera, fy, depthGrid, segmenter?.snapshot)
+                }
+                segmenter?.maybeRun(frame, camera, viewportWidth, viewportHeight, fy, ceilingY(), nnGrid)
             }
 
-            if (hitRequested.getAndSet(false)) {
-                onHit(hitCenter(frame))
-            }
+            pendingCorner.getAndSet(null)?.let { onCorner(cornerFromRay(camera, it)) }
+            if (measureCeiling.getAndSet(false)) measureCeilingHeight(frame)
 
             val walls = planes.mapNotNull(WallExtractor::segmentFor)
-            onFrame(FrameInfo(true, Vec2(pose.tx(), pose.tz()), walls, depthActive))
+            onFrame(
+                FrameInfo(
+                    tracking = true,
+                    position = Vec2(pose.tx(), pose.tz()),
+                    planeWalls = walls,
+                    depthActive = depthActive,
+                    nnActive = segmenter?.active == true,
+                    floorY = floorY,
+                    ceilingY = ceilingY(),
+                ),
+            )
         } catch (_: CameraNotAvailableException) {
             // Kamera wird gerade freigegeben (z. B. beim Pausieren) – Frame überspringen.
         }
     }
+
+    private fun ceilingY(): Float? = ceilingManualY ?: ceilingDetectedY
 
     private fun updateFloorHeight(planes: Collection<Plane>, cameraY: Float) {
         val floors = planes.filter {
@@ -169,12 +208,66 @@ class ArScanner(
         }
     }
 
-    private fun hitCenter(frame: com.google.ar.core.Frame): Vec2? {
-        val results = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f)
-        val hit = results.firstOrNull {
+    /** Größte erkannte nach unten zeigende Fläche in plausibler Höhe = Decke. */
+    private fun updateCeilingHeight(planes: Collection<Plane>, floor: Float) {
+        val best = planes.filter {
+            it.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING &&
+                it.trackingState == TrackingState.TRACKING &&
+                it.subsumedBy == null &&
+                it.extentX * it.extentZ > 1f &&
+                (it.centerPose.ty() - floor) in MIN_CEILING_M..MAX_CEILING_M
+        }.maxByOrNull { it.extentX * it.extentZ }
+        if (best != null) ceilingDetectedY = best.centerPose.ty()
+    }
+
+    /** Strahl durch die Bildschirmmitte, geschnitten mit der Boden- bzw. Deckenebene. */
+    private fun cornerFromRay(camera: Camera, mode: CornerMode): Vec2? {
+        val planeY = when (mode) {
+            CornerMode.FLOOR -> floorY
+            CornerMode.CEILING -> ceilingY()
+        }
+        if (planeY == null) {
+            onHint("Deckenhöhe unbekannt – erst „Deckenhöhe“ auf die Decke richten und tippen.")
+            return null
+        }
+        val proj = FloatArray(16)
+        val view = FloatArray(16)
+        camera.getProjectionMatrix(proj, 0, 0.1f, 100f)
+        camera.getViewMatrix(view, 0)
+        val viewProj = Mat4.multiply(Mat4.toDouble(proj), Mat4.toDouble(view))
+        val hit = ViewRays(viewProj).ray(0.0, 0.0)?.hitHorizontalPlane(planeY.toDouble())
+        if (hit == null) {
+            onHint(
+                if (mode == CornerMode.FLOOR) {
+                    "Kein Treffer – Fadenkreuz nach unten auf die Bodenecke richten."
+                } else {
+                    "Kein Treffer – Fadenkreuz nach oben auf die Deckenecke richten."
+                },
+            )
+        } else {
+            onHint(null)
+        }
+        return hit
+    }
+
+    private fun measureCeilingHeight(frame: Frame) {
+        val floor = floorY ?: return
+        val hit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f).firstOrNull {
             val t = it.trackable
-            (t is Plane && t.isPoseInPolygon(it.hitPose)) || t is Point || t is DepthPoint
-        } ?: return null
-        return Vec2(hit.hitPose.tx(), hit.hitPose.tz())
+            (t is Plane && t.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING && t.isPoseInPolygon(it.hitPose)) ||
+                t is DepthPoint || t is Point
+        }
+        val y = hit?.hitPose?.ty()
+        if (y != null && (y - floor) in MIN_CEILING_M..MAX_CEILING_M) {
+            ceilingManualY = y
+            onHint("Deckenhöhe gemessen: %.2f m".format(y - floor))
+        } else {
+            onHint("Decke nicht erkannt – Fadenkreuz auf eine Deckenfläche richten und erneut tippen.")
+        }
+    }
+
+    private companion object {
+        const val MIN_CEILING_M = 1.8f
+        const val MAX_CEILING_M = 6f
     }
 }

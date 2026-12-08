@@ -25,6 +25,10 @@ import kotlin.math.hypot
 data class ScanUiState(
     val tracking: Boolean = false,
     val depthActive: Boolean = false,
+    val nnActive: Boolean = false,
+    val floorY: Float? = null,
+    val ceilingY: Float? = null,
+    val hint: String? = null,
     val position: Vec2? = null,
     val rssiDbm: Int? = null,
     val ssid: String? = null,
@@ -47,6 +51,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     /** Wandpunkte aus dem Tiefenbild; wird vom ArScanner befüllt. */
     val grid = OccupancyGrid()
 
+    /** Wandpunkte aus der KI-Segmentierung (gröberes Raster, da ungenauer). */
+    val nnGrid = OccupancyGrid(0.08f)
+
     private var planeWalls: List<Wall> = emptyList()
     private var planJob: Job? = null
     private var lastPlanVersion = -1
@@ -59,7 +66,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     fun onFrame(frame: FrameInfo) {
         val pos = frame.position
         if (!frame.tracking || pos == null) {
-            _state.update { it.copy(tracking = false, depthActive = frame.depthActive) }
+            _state.update { it.copy(tracking = false, depthActive = frame.depthActive, nnActive = frame.nnActive) }
             return
         }
         planeWalls = frame.planeWalls
@@ -70,6 +77,9 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             it.copy(
                 tracking = true,
                 depthActive = frame.depthActive,
+                nnActive = frame.nnActive,
+                floorY = frame.floorY,
+                ceilingY = frame.ceilingY,
                 position = pos,
                 rssiDbm = reading?.rssiDbm ?: it.rssiDbm,
                 ssid = reading?.ssid ?: it.ssid,
@@ -87,13 +97,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private fun schedulePlanUpdate() {
         val now = System.currentTimeMillis()
         if (planJob?.isActive == true || now - lastPlanAtMs < 1500) return
-        val version = grid.version
+        val version = grid.version + nnGrid.version
         if (version == lastPlanVersion && planeWalls.isEmpty()) return
         lastPlanAtMs = now
         lastPlanVersion = version
         val hints = planeWalls
         planJob = viewModelScope.launch(Dispatchers.Default) {
-            val walls = FloorPlanBuilder.build(grid.points(minHits = 3), hints)
+            val walls = FloorPlanBuilder.build(grid.points(minHits = 3), hints, nnGrid.points(minHits = 2))
             _state.update { it.copy(walls = walls) }
         }
     }
@@ -102,7 +112,11 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun addCorner(p: Vec2?) {
         if (p == null) return
-        _state.update { it.copy(corners = it.corners + p) }
+        _state.update { it.copy(corners = it.corners + p, hint = null) }
+    }
+
+    fun setHint(message: String?) {
+        _state.update { it.copy(hint = message) }
     }
 
     fun undoCorner() {
@@ -126,6 +140,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
 
     fun reset() {
         grid.clear()
+        nnGrid.clear()
         planeWalls = emptyList()
         lastPlanVersion = -1
         _state.value = ScanUiState()

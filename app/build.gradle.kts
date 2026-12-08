@@ -17,6 +17,8 @@ android {
         val build = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionCode = build
         versionName = "0.1.$build"
+        // ARCore-Geräte sind praktisch alle 64-bit; spart viele MB bei ONNX Runtime.
+        ndk { abiFilters += listOf("arm64-v8a") }
     }
 
     // Feste Signatur, damit Updates über frühere Installationen drüberinstalliert werden können.
@@ -55,6 +57,7 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.arcore)
+    implementation(libs.onnxruntime.android)
     implementation(libs.kotlinx.serialization.json)
 
     testImplementation(libs.junit)

@@ -12,3 +12,4 @@ captures/
 *.keystore
 *.jks
 !app/wlanheatmap.keystore
+app/src/main/assets/*.onnx

@@ -19,6 +19,7 @@ import kotlin.math.sin
  */
 object FloorPlanBuilder {
     private const val INLIER_M = 0.05f
+    private const val INLIER_NN_M = 0.08f
     private const val MIN_INLIERS = 20
     private const val MIN_WALL_M = 0.6f
     private const val GAP_M = 0.3f
@@ -32,9 +33,11 @@ object FloorPlanBuilder {
     private const val MIN_POINTS_FOR_DEPTH = 150
 
     /** Mit genug Tiefenpunkten: Linien aus der Punktwolke, sonst die ARCore-Wandebenen. */
-    fun build(points: List<Vec2>, planeHints: List<Wall>): List<Wall> {
-        val raw = if (points.size >= MIN_POINTS_FOR_DEPTH) {
-            fitLines(points)
+    fun build(points: List<Vec2>, planeHints: List<Wall>, nnPoints: List<Vec2> = emptyList()): List<Wall> {
+        val all = points + nnPoints
+        val raw = if (all.size >= MIN_POINTS_FOR_DEPTH) {
+            // KI-Kantenpunkte sind ungenauer als Tiefenpunkte -> etwas größere Toleranz.
+            fitLines(all, inlierM = if (nnPoints.isEmpty()) INLIER_M else INLIER_NN_M)
         } else {
             planeHints.filter { length(it) >= 0.8f }
         }
@@ -50,7 +53,7 @@ object FloorPlanBuilder {
 
     // ---------- 1. RANSAC ----------
 
-    fun fitLines(points: List<Vec2>, seed: Long = 42): List<Wall> {
+    fun fitLines(points: List<Vec2>, seed: Long = 42, inlierM: Float = INLIER_M): List<Wall> {
         val rnd = Random(seed)
         var rest = points
         val out = ArrayList<Wall>()
@@ -69,7 +72,7 @@ object FloorPlanBuilder {
                 val ny = (q.x - p.x) / d
                 var count = 0
                 for (r in rest) {
-                    if (abs((r.x - p.x) * nx + (r.y - p.y) * ny) < INLIER_M) count++
+                    if (abs((r.x - p.x) * nx + (r.y - p.y) * ny) < inlierM) count++
                 }
                 if (count > bestCount) {
                     bestCount = count; bx = p.x; by = p.y; bnx = nx; bny = ny
@@ -78,12 +81,12 @@ object FloorPlanBuilder {
             if (bestCount < MIN_INLIERS) break
 
             // Inlier einsammeln, per Least-Squares verfeinern, noch einmal einsammeln.
-            var inMask = BooleanArray(n) { abs((rest[it].x - bx) * bnx + (rest[it].y - by) * bny) < INLIER_M }
+            var inMask = BooleanArray(n) { abs((rest[it].x - bx) * bnx + (rest[it].y - by) * bny) < inlierM }
             var inliers = rest.filterIndexed { i, _ -> inMask[i] }
             val (mx, my, ux, uy) = fitLine(inliers)
             val nx = -uy
             val ny = ux
-            inMask = BooleanArray(n) { abs((rest[it].x - mx) * nx + (rest[it].y - my) * ny) < INLIER_M * 1.2f }
+            inMask = BooleanArray(n) { abs((rest[it].x - mx) * nx + (rest[it].y - my) * ny) < inlierM * 1.2f }
             inliers = rest.filterIndexed { i, _ -> inMask[i] }
             if (inliers.size < MIN_INLIERS) break
 

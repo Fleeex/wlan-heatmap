@@ -9,13 +9,17 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -28,12 +32,25 @@ import androidx.lifecycle.LifecycleEventObserver
 import app.wlanheatmap.ScanUiState
 import app.wlanheatmap.ScanViewModel
 import app.wlanheatmap.ar.ArScanner
+import app.wlanheatmap.ar.CornerMode
+import app.wlanheatmap.nn.SegmentationRunner
 
 @Composable
 fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modifier) {
     val activity = LocalContext.current as Activity
     val lifecycleOwner = LocalLifecycleOwner.current
-    val scanner = remember { ArScanner(activity, vm.grid, { vm.onFrame(it) }, { vm.addCorner(it) }) }
+    var mode by remember { mutableStateOf(CornerMode.FLOOR) }
+    val scanner = remember {
+        ArScanner(
+            activity = activity,
+            depthGrid = vm.grid,
+            nnGrid = vm.nnGrid,
+            segmenter = SegmentationRunner.create(activity),
+            onFrame = { vm.onFrame(it) },
+            onCorner = { vm.addCorner(it) },
+            onHint = { vm.setHint(it) },
+        )
+    }
     val glView = remember {
         GLSurfaceView(activity).apply {
             preserveEGLContextOnPause = true
@@ -87,6 +104,16 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
                 Text("Signal: ${state.rssiDbm?.let { "$it dBm" } ?: "–"}")
                 Text("Messpunkte: ${state.samples.size}   Wände: ${state.walls.size + state.manualWalls.size}")
                 Text("Tiefenerfassung: ${if (state.depthActive) "aktiv" else "nicht verfügbar / wartet"}")
+                Text("KI-Erkennung: ${if (state.nnActive) "aktiv" else "nicht verfügbar / wartet"}")
+                Text(
+                    "Decke: ${
+                        if (state.floorY != null && state.ceilingY != null) {
+                            "%.2f m".format(state.ceilingY - state.floorY)
+                        } else {
+                            "unbekannt"
+                        }
+                    }",
+                )
                 Text(
                     when {
                         state.arError != null -> state.arError
@@ -103,12 +130,31 @@ fun ScanScreen(vm: ScanViewModel, state: ScanUiState, modifier: Modifier = Modif
             shape = MaterialTheme.shapes.medium,
         ) {
             Column(Modifier.padding(8.dp)) {
+                state.hint?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
                 Text(
-                    "Ecken gesetzt: ${state.corners.size} – Fadenkreuz auf Wandecke richten",
+                    "Ecken gesetzt: ${state.corners.size} – Fadenkreuz auf die Ecke richten",
                     style = MaterialTheme.typography.bodySmall,
                 )
                 Row {
-                    Button(onClick = { scanner.requestCornerHit() }, enabled = state.tracking) {
+                    FilterChip(
+                        selected = mode == CornerMode.FLOOR,
+                        onClick = { mode = CornerMode.FLOOR },
+                        label = { Text("Bodenecke") },
+                    )
+                    FilterChip(
+                        selected = mode == CornerMode.CEILING,
+                        onClick = { mode = CornerMode.CEILING },
+                        label = { Text("Deckenecke") },
+                        modifier = Modifier.padding(start = 8.dp),
+                    )
+                    OutlinedButton(
+                        onClick = { scanner.requestMeasureCeiling() },
+                        enabled = state.tracking,
+                        modifier = Modifier.padding(start = 8.dp),
+                    ) { Text("Deckenhöhe") }
+                }
+                Row {
+                    Button(onClick = { scanner.requestCorner(mode) }, enabled = state.tracking) {
                         Text("Ecke setzen")
                     }
                     OutlinedButton(
