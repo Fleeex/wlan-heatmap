@@ -2,14 +2,21 @@ package app.wlanheatmap
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import app.wlanheatmap.ar.FrameInfo
 import app.wlanheatmap.model.ScanExport
 import app.wlanheatmap.model.Vec2
 import app.wlanheatmap.model.Wall
 import app.wlanheatmap.model.WifiSample
+import app.wlanheatmap.plan.FloorPlanBuilder
+import app.wlanheatmap.plan.OccupancyGrid
 import app.wlanheatmap.wifi.WifiSampler
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -17,11 +24,17 @@ import kotlin.math.hypot
 
 data class ScanUiState(
     val tracking: Boolean = false,
+    val depthActive: Boolean = false,
     val position: Vec2? = null,
     val rssiDbm: Int? = null,
     val ssid: String? = null,
     val samples: List<WifiSample> = emptyList(),
+    /** Automatisch erkannte Wände (Tiefenpunkte bzw. Ebenen, nachbearbeitet). */
     val walls: List<Wall> = emptyList(),
+    /** Per Ecken-Anpeilen erfasste Wände. */
+    val manualWalls: List<Wall> = emptyList(),
+    /** Aktuell gesetzte Ecken eines noch nicht abgeschlossenen Raums. */
+    val corners: List<Vec2> = emptyList(),
     val arError: String? = null,
 )
 
@@ -31,47 +44,97 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(ScanUiState())
     val state: StateFlow<ScanUiState> = _state
 
+    /** Wandpunkte aus dem Tiefenbild; wird vom ArScanner befüllt. */
+    val grid = OccupancyGrid()
+
+    private var planeWalls: List<Wall> = emptyList()
+    private var planJob: Job? = null
+    private var lastPlanVersion = -1
+    private var lastPlanAtMs = 0L
+
     /** Mindestabstand zwischen zwei Messpunkten in Metern. */
     private val sampleSpacingM = 0.5f
 
     /** Wird pro AR-Frame (GL-Thread) aufgerufen. */
     fun onFrame(frame: FrameInfo) {
-        val cur = _state.value
         val pos = frame.position
         if (!frame.tracking || pos == null) {
-            _state.value = cur.copy(tracking = false)
+            _state.update { it.copy(tracking = false, depthActive = frame.depthActive) }
             return
         }
+        planeWalls = frame.planeWalls
         val reading = wifi.read()
-        val last = cur.samples.lastOrNull()
+        val last = _state.value.samples.lastOrNull()
         val moved = last == null || hypot(pos.x - last.pos.x, pos.y - last.pos.y) >= sampleSpacingM
-        val samples = if (moved && reading != null) {
-            cur.samples + WifiSample(pos, reading.rssiDbm, reading.linkSpeedMbps)
-        } else {
-            cur.samples
+        _state.update {
+            it.copy(
+                tracking = true,
+                depthActive = frame.depthActive,
+                position = pos,
+                rssiDbm = reading?.rssiDbm ?: it.rssiDbm,
+                ssid = reading?.ssid ?: it.ssid,
+                samples = if (moved && reading != null) {
+                    it.samples + WifiSample(pos, reading.rssiDbm, reading.linkSpeedMbps)
+                } else {
+                    it.samples
+                },
+            )
         }
-        _state.value = cur.copy(
-            tracking = true,
-            position = pos,
-            rssiDbm = reading?.rssiDbm ?: cur.rssiDbm,
-            ssid = reading?.ssid ?: cur.ssid,
-            samples = samples,
-            walls = frame.walls,
-        )
+        schedulePlanUpdate()
+    }
+
+    /** Berechnet den Grundriss höchstens alle 1,5 s und nur bei neuen Daten im Hintergrund. */
+    private fun schedulePlanUpdate() {
+        val now = System.currentTimeMillis()
+        if (planJob?.isActive == true || now - lastPlanAtMs < 1500) return
+        val version = grid.version
+        if (version == lastPlanVersion && planeWalls.isEmpty()) return
+        lastPlanAtMs = now
+        lastPlanVersion = version
+        val hints = planeWalls
+        planJob = viewModelScope.launch(Dispatchers.Default) {
+            val walls = FloorPlanBuilder.build(grid.points(minHits = 3), hints)
+            _state.update { it.copy(walls = walls) }
+        }
+    }
+
+    // ---------- Manuelles Hilfsmittel: Ecken anpeilen ----------
+
+    fun addCorner(p: Vec2?) {
+        if (p == null) return
+        _state.update { it.copy(corners = it.corners + p) }
+    }
+
+    fun undoCorner() {
+        _state.update { it.copy(corners = it.corners.dropLast(1)) }
+    }
+
+    /** 2 Ecken ergeben eine Wand, ab 3 Ecken einen geschlossenen Raum. */
+    fun closeRoom() {
+        _state.update {
+            val c = it.corners
+            if (c.size < 2) return@update it
+            val edges = c.zipWithNext { a, b -> Wall(a, b) } +
+                if (c.size >= 3) listOf(Wall(c.last(), c.first())) else emptyList()
+            it.copy(manualWalls = it.manualWalls + FloorPlanBuilder.refine(edges), corners = emptyList())
+        }
     }
 
     fun setArError(message: String?) {
-        _state.value = _state.value.copy(arError = message)
+        _state.update { it.copy(arError = message) }
     }
 
     fun reset() {
+        grid.clear()
+        planeWalls = emptyList()
+        lastPlanVersion = -1
         _state.value = ScanUiState()
     }
 
-    /** Speichert den Scan als JSON im app-eigenen Ordner und gibt den Dateipfad zurück. */
+    /** Speichert den Scan als JSON im app-eigenen Ordner und gibt die Datei zurück. */
     fun save(): File {
         val s = _state.value
-        val export = ScanExport(s.ssid, System.currentTimeMillis(), s.samples, s.walls)
+        val export = ScanExport(s.ssid, System.currentTimeMillis(), s.samples, s.walls, s.manualWalls)
         val dir = getApplication<Application>().getExternalFilesDir(null)
             ?: getApplication<Application>().filesDir
         return File(dir, "scan-${export.createdAtMs}.json").also {

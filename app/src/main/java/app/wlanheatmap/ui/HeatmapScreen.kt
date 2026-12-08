@@ -24,8 +24,9 @@ import kotlin.math.min
 
 @Composable
 fun HeatmapScreen(state: ScanUiState, modifier: Modifier = Modifier) {
-    val points = remember(state.samples, state.walls) {
-        state.samples.map { it.pos } + state.walls.flatMap { listOf(it.a, it.b) }
+    val points = remember(state.samples, state.walls, state.manualWalls) {
+        state.samples.map { it.pos } +
+            (state.walls + state.manualWalls).flatMap { listOf(it.a, it.b) }
     }
     val bounds = remember(points) { Heatmap.boundsOf(points) }
     if (bounds == null || state.samples.isEmpty()) {
@@ -52,6 +53,10 @@ fun HeatmapScreen(state: ScanUiState, modifier: Modifier = Modifier) {
         state.walls.forEach {
             drawLine(Color.DarkGray, map(it.a), map(it.b), strokeWidth = 6f, cap = StrokeCap.Round)
         }
+        state.manualWalls.forEach {
+            drawLine(Color.Black, map(it.a), map(it.b), strokeWidth = 9f, cap = StrokeCap.Round)
+        }
+        state.corners.forEach { drawCircle(Color(0xFFFF9800), radius = 8f, center = map(it)) }
         state.samples.forEach { drawCircle(Color.White, radius = 4f, center = map(it.pos)) }
     }
 }

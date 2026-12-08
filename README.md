@@ -7,7 +7,11 @@ Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstell
 ## So funktioniert es
 
 1. **Tracking:** [ARCore](https://developers.google.com/ar) kombiniert Kamerabild und IMU (Gyroskop + Beschleunigung) zu einer Positions- und Orientierungsschätzung des Handys in Metern.
-2. **Grundriss:** Erkannte *vertikale Ebenen* (Wände) werden als Strecken in die Draufsicht projiziert (`ar/WallExtractor.kt`).
+2. **Grundriss:**
+   - Mit **ARCore Depth** (wenn das Gerät es kann) werden Tiefenpunkte in Wandhöhe (0,8–2,2 m über dem Boden) in eine Draufsicht-Karte eingetragen (`ar/DepthCollector.kt`, `plan/OccupancyGrid.kt`).
+   - Darauf läuft eine RANSAC-Linienerkennung, danach **Rechtwinkel-Glättung** (Hauptachsen des Gebäudes), **Zusammenführen** doppelter/kollinearer Wände und **Ecken schließen** (`plan/FloorPlanBuilder.kt`).
+   - Ohne Tiefensensor dienen die erkannten vertikalen ARCore-Ebenen als Ersatz (`ar/WallExtractor.kt`).
+   - **Manuell nachhelfen:** Fadenkreuz auf eine Wandecke richten → „Ecke setzen“ → am Ende „Abschließen“. Die Ecken werden zu einem rechtwinkligen Raum geglättet.
 3. **Messung:** Alle 0,5 m Bewegung wird RSSI (dBm) und Linkgeschwindigkeit des verbundenen WLANs gespeichert (`wifi/WifiSampler.kt`).
 4. **Heatmap:** Die Messpunkte werden per Inverse-Distance-Weighting interpoliert und rot → gelb → grün über den Grundriss gelegt (`heatmap/Heatmap.kt`).
 5. **Export:** Scan als JSON speichern (Messpunkte + Wände).

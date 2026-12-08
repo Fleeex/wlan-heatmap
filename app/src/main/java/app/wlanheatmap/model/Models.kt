@@ -25,4 +25,5 @@ data class ScanExport(
     val createdAtMs: Long,
     val samples: List<WifiSample>,
     val walls: List<Wall>,
+    val manualWalls: List<Wall> = emptyList(),
 )
