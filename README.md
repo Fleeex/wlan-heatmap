@@ -1,29 +1,25 @@
-# WLAN Heatmap
+# Gebäudeplan (Repo: wlan-heatmap)
 
-Android-App, die eine **WLAN-Heatmap** deiner Wohnung oder deines Hauses erstellt. Der **Grundriss wird automatisch** aus Kamerabild und Bewegungssensoren (Gyroskop/Beschleunigungssensor) erfasst – du musst nichts zeichnen oder vermessen.
+Android-App, die **Gebäudepläne automatisch erstellt**: Wohnung oder Haus mit dem Handy abgehen, die App erfasst Wände, Räume, Türen und Fenster aus Kamera, Tiefensensor, Bewegungssensoren und einem KI-Modell. Die **WLAN-Signalstärke** wird nebenbei gemessen und kann als Heatmap-Ebene über den Plan gelegt werden.
 
-> Status: frühes Gerüst (v0.1). Die Architektur steht, der Code ist noch nicht auf einem echten Gerät getestet.
+> Status: Testphase. Läuft auf ARCore-Geräten, Algorithmen werden an echten Scans abgestimmt.
 
-## So funktioniert es
+## Funktionen
 
-1. **Tracking:** [ARCore](https://developers.google.com/ar) kombiniert Kamerabild und IMU (Gyroskop + Beschleunigung) zu einer Positions- und Orientierungsschätzung des Handys in Metern.
-2. **Grundriss:**
-   - Alle Messungen fließen in **eine kumulierte Wanddichte** (`plan/WallEvidence.kt`): Tiefenpunkte in Wandhöhe (0,8–2,2 m) und die Kanten Boden↔Wand bzw. Decke↔Wand aus dem KI-Modell erhöhen die Wandwahrscheinlichkeit ihrer Zelle; Strahlen, die ungehindert hindurchgehen (Kamera → Treffer), senken sie wieder (Geister, Möbelfehler).
-   - Aus der geglätteten Dichte (`plan/WallDensityExtractor.kt`) holt eine Hough-Transformation die stärksten Kämme; jede Wand wird per gewichteter Ausgleichsgerade **auf das Dichtemaximum** gelegt, ihre Länge ergibt sich aus dem Bereich, in dem die Dichte hoch bleibt.
-   - Danach **Rechtwinkel-Glättung**, **Zusammenführen** doppelter Wände und **Ecken schließen** (`plan/FloorPlanBuilder.kt`). Ohne Messungen dienen die erkannten ARCore-Wandebenen als Ersatz (`ar/WallExtractor.kt`).
-   - Das KI-Modell (SegFormer-B0 auf ADE20K, ONNX Runtime, `nn/`) erkennt Wand, Boden, Decke und Möbel; verdeckte Wandfüße erzeugen keine Punkte, Tiefenpunkte auf Möbeln werden verworfen.
-   - **Rohdaten-Export:** „Speichern“ schreibt die Wandbeweise (Treffer/freier Raum je Zelle) mit in die JSON-Datei, damit Gewichte und Schwellen offline abgestimmt werden können.
-   - **Manuell nachhelfen:** Fadenkreuz auf eine **Boden- oder Deckenecke** richten (Umschalter) → „Ecke setzen“ → am Ende „Abschließen“. Der Strahl durch das Fadenkreuz wird mit der Boden- bzw. Deckenebene geschnitten; die Deckenhöhe wird automatisch erkannt oder über „Deckenhöhe“ (auf die Decke zeigen) gemessen. Die Ecken werden zu einem rechtwinkligen Raum geglättet.
-3. **Messung:** Alle 0,5 m Bewegung wird RSSI (dBm) und Linkgeschwindigkeit des verbundenen WLANs gespeichert (`wifi/WifiSampler.kt`).
-4. **Heatmap:** Die Messpunkte werden per Inverse-Distance-Weighting interpoliert und rot → gelb → grün über den Grundriss gelegt (`heatmap/Heatmap.kt`).
-5. **Export:** Scan als JSON speichern (Messpunkte + Wände).
+- **Projekte & Etagen:** mehrere Projekte (Gebäude), je Projekt beliebig viele Etagen; alles wird automatisch gespeichert.
+- **Räume:** Boden- oder Deckenecken anpeilen → „Raum fertig“. Ecken werden an die gemessene Wanddichte angepasst, falsch gesetzte Ecken entfernt, rechte Winkel und 45°-Wände ausgerichtet, schräge Wände bleiben schräg. Räume lassen sich benennen.
+- **Automatische Wände:** aus Tiefenbild und KI-Kanten (Wanddichte, Hough-Transformation, Kamm-Test).
+- **Türen & Fenster:** automatisch, wenn die KI sie im Bild erkennt und der Tiefensensor sie auf einer Wand verortet; oder von Hand (beide Seiten am Boden anpeilen).
+- **Maße & Flächen:** Wandlängen, Raumfläche, Umfang, Gesamtfläche, Öffnungsbreiten.
+- **Weiterscannen:** Beim erneuten Öffnen einer Etage richtet sich die neue AR-Sitzung automatisch am gespeicherten Plan aus (Abgleich der Wanddichte). Bei symmetrischen Räumen schlägt die App Lösungen vor („Passt“ / „Anderer“).
+- **Export:** PDF (A4, Normmaßstab 1:20 … 1:1000 mit Schriftfeld), PNG, DXF (CAD, Ebenen WAENDE/TUEREN/FENSTER/MASSE/RAEUME, Meter), SVG; optional mit WLAN-Heatmap.
+- **WLAN-Ebene:** Signalstärke je Position, Heatmap mit Legende, Antippen zeigt dBm.
 
 ## Bedienung
 
-1. App starten, Kamera- und Standortberechtigung erteilen (Android verlangt Standort für WLAN-Infos).
-2. Tab **Scan**: Handy aufrecht halten, langsam durch alle Räume gehen und dabei die Wände filmen.
-3. Tab **Heatmap**: Ergebnis ansehen. Dunkle Linien = Wände, weiße Punkte = Messpunkte, blauer Punkt = eigene Position. Mit zwei Fingern zoomen/verschieben, Antippen zeigt den geschätzten dBm-Wert an der Stelle. Farblegende oben rechts, Maßstab unten links.
-4. **Speichern & teilen**: legt den Scan als JSON ab (inkl. Rohdaten der Wanderkennung) und öffnet das Teilen-Menü.
+1. Oben Projekt und Etage wählen (Tipp auf den Projektnamen öffnet die Projektliste).
+2. Tab **Scannen**: Werkzeug wählen (Bodenecke, Deckenecke, Tür, Fenster), Fadenkreuz ausrichten, „Setzen“. Zwischendurch an den Wänden entlanggehen, damit die automatische Erkennung Daten sammelt.
+3. Tab **Plan**: Ebenen ein-/ausblenden, Räume antippen (umbenennen, löschen), „Export“.
 
 ## Updates
 
