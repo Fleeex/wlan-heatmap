@@ -98,7 +98,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 position = pos,
                 rssiDbm = reading?.rssiDbm ?: it.rssiDbm,
                 ssid = reading?.ssid ?: it.ssid,
-                samples = if (sampleNow && reading != null) {
+                samples = if (sampleNow) {
                     it.samples + WifiSample(pos, reading.rssiDbm, reading.linkSpeedMbps)
                 } else {
                     it.samples
