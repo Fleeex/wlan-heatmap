@@ -312,7 +312,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
                 alignPreview = emptyList(),
                 samples = floor.samples.map { s -> s.copy(pos = inv.apply(s.pos)) } + it.samples,
                 path = floor.path.map(inv::apply) + it.path,
-                pendingCeilingHeight = floor.ceilingHeightM,
+                pendingCeilingHeight = floor.ceilingHeightM?.takeIf { it >= MIN_TRUSTED_CEILING_M },
                 hint = "Ausgerichtet – gespeicherter Plan geladen, du kannst weiterscannen.",
             )
         }
@@ -511,7 +511,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             floorNames = project.floors.map { it.name },
             floorIndex = index,
             align = if (needsAlign) AlignState.SEARCHING else AlignState.NOT_NEEDED,
-            pendingCeilingHeight = floor.ceilingHeightM,
+            pendingCeilingHeight = floor.ceilingHeightM?.takeIf { it >= MIN_TRUSTED_CEILING_M },
             hint = if (needsAlign) {
                 "Gespeicherter Plan: einen bereits gescannten Bereich filmen, dann richtet sich die Sitzung automatisch aus."
             } else {
@@ -624,5 +624,8 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         const val PLAN_INTERVAL_MS = 1500L
         const val ALIGN_INTERVAL_MS = 4000L
         const val AUTOSAVE_MS = 10_000L
+
+        // Ältere Versionen haben die Decke oft ~0,5 m zu niedrig gemessen; solche Werte nicht wieder laden.
+        const val MIN_TRUSTED_CEILING_M = 2.1f
     }
 }

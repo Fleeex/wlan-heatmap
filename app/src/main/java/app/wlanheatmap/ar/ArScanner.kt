@@ -219,7 +219,9 @@ class ArScanner(
             it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
                 it.trackingState == TrackingState.TRACKING &&
                 it.subsumedBy == null &&
-                it.extentX * it.extentZ > 1f
+                it.extentX * it.extentZ > 1f &&
+                // Boden liegt deutlich unter dem Handy – schließt Flächen auf Kamerahöhe aus
+                cameraY - it.centerPose.ty() >= 0.5f
         }.map { it.centerPose.ty() }
         if (floors.isNotEmpty()) {
             floorY = floors.min()
@@ -285,22 +287,29 @@ class ArScanner(
 
     private fun measureCeilingHeight(frame: Frame) {
         val floor = floorY ?: return
+        // Nur Treffer auf einer nach unten zeigenden Fläche zählen. Früher wurde auch ein Tiefenpunkt
+        // auf der Wand knapp unter der Decke akzeptiert – in echten Scans kam so ~2,0 m statt 2,5 m heraus.
         val hit = frame.hitTest(viewportWidth / 2f, viewportHeight / 2f).firstOrNull {
             val t = it.trackable
-            (t is Plane && t.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING && t.isPoseInPolygon(it.hitPose)) ||
-                t is DepthPoint || t is Point
+            val facesDown = it.hitPose.getTransformedAxis(1, 1f)[1] < -0.8f
+            when (t) {
+                is Plane -> t.type == Plane.Type.HORIZONTAL_DOWNWARD_FACING && t.isPoseInPolygon(it.hitPose)
+                is DepthPoint -> facesDown
+                is Point -> t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL && facesDown
+                else -> false
+            }
         }
         val y = hit?.hitPose?.ty()
         if (y != null && (y - floor) in MIN_CEILING_M..MAX_CEILING_M) {
             ceilingManualHeight = y - floor
             onHint("Deckenhöhe gemessen: %.2f m".format(y - floor))
         } else {
-            onHint("Decke nicht erkannt – Fadenkreuz auf eine Deckenfläche richten und erneut tippen.")
+            onHint("Decke nicht sicher erkannt – Handy steil nach oben auf eine freie Deckenfläche (nicht die Wand) richten oder die Höhe eingeben.")
         }
     }
 
     private companion object {
-        const val MIN_CEILING_M = 1.8f
+        const val MIN_CEILING_M = 2.1f
         const val MAX_CEILING_M = 6f
     }
 }
