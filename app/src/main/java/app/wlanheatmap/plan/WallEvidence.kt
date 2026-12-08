@@ -8,7 +8,15 @@ import kotlin.math.min
 
 /** Eine Rasterzelle für den Export: Treffer (Wandhinweise) und Durchgänge (freier Raum). */
 @Serializable
-data class EvidenceCell(val x: Float, val z: Float, val hits: Float, val free: Float)
+data class EvidenceCell(
+    val x: Float,
+    val z: Float,
+    val hits: Float,
+    val free: Float,
+    /** Treffer, die die KI als Tür bzw. Fenster eingestuft hat. */
+    val door: Float = 0f,
+    val window: Float = 0f,
+)
 
 /** Kopie des belegten Ausschnitts der Karte. Zelle (i, j) hat den Mittelpunkt originX + (i+0.5)*cellM. */
 class EvidenceSnapshot(
@@ -20,6 +28,8 @@ class EvidenceSnapshot(
     val originZ: Float,
     val cellM: Float,
     val hitCells: Int,
+    val door: FloatArray = FloatArray(w * h),
+    val window: FloatArray = FloatArray(w * h),
 )
 
 /**
@@ -31,6 +41,8 @@ class EvidenceSnapshot(
 class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
     private val hits = FloatArray(size * size)
     private val free = FloatArray(size * size)
+    private val door = FloatArray(size * size)
+    private val window = FloatArray(size * size)
     private val half = size / 2
     private var minI = Int.MAX_VALUE
     private var maxI = -1
@@ -68,6 +80,38 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
             hits[j * size + i] += hitWeight
             touch(i, j)
             if (freeWeight > 0f && p % stride == 0) carve(camX, camZ, px, pz, freeWeight * stride)
+        }
+        version++
+    }
+
+    /** Trägt Punkte ein, die die KI als Tür ([isDoor]) bzw. Fenster eingestuft hat (zusätzlich zu den Wandtreffern). */
+    @Synchronized
+    fun addOpeningPoints(xz: FloatArray, count: Int, isDoor: Boolean, weight: Float = 1f) {
+        val target = if (isDoor) door else window
+        for (p in 0 until count) {
+            val i = index(xz[2 * p])
+            val j = index(xz[2 * p + 1])
+            if (i !in 0 until size || j !in 0 until size) continue
+            target[j * size + i] += weight
+            touch(i, j)
+        }
+        version++
+    }
+
+    /** Lädt gespeicherte Zellen (z. B. aus einem Projekt) und rechnet sie mit [transform] in dieses Raster um. */
+    @Synchronized
+    fun importCells(cells: List<EvidenceCell>, transform: app.wlanheatmap.model.Transform2) {
+        for (c in cells) {
+            val p = transform.apply(app.wlanheatmap.model.Vec2(c.x, c.z))
+            val i = index(p.x)
+            val j = index(p.y)
+            if (i !in 0 until size || j !in 0 until size) continue
+            val k = j * size + i
+            hits[k] += c.hits
+            free[k] += c.free
+            door[k] += c.door
+            window[k] += c.window
+            touch(i, j)
         }
         version++
     }
@@ -114,30 +158,39 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
         val h = j1 - j0 + 1
         val hitsCopy = FloatArray(w * h)
         val freeCopy = FloatArray(w * h)
+        val doorCopy = FloatArray(w * h)
+        val windowCopy = FloatArray(w * h)
         for (j in 0 until h) {
             System.arraycopy(hits, (j0 + j) * size + i0, hitsCopy, j * w, w)
             System.arraycopy(free, (j0 + j) * size + i0, freeCopy, j * w, w)
+            System.arraycopy(door, (j0 + j) * size + i0, doorCopy, j * w, w)
+            System.arraycopy(window, (j0 + j) * size + i0, windowCopy, j * w, w)
         }
         var cells = 0
         for (v in hitsCopy) if (v >= 0.5f) cells++
-        return EvidenceSnapshot(w, h, hitsCopy, freeCopy, (i0 - half) * cellM, (j0 - half) * cellM, cellM, cells)
+        return EvidenceSnapshot(
+            w, h, hitsCopy, freeCopy, (i0 - half) * cellM, (j0 - half) * cellM, cellM, cells, doorCopy, windowCopy,
+        )
     }
 
-    /** Alle Zellen mit Treffern, in Weltkoordinaten – zum Nachrechnen und Abstimmen außerhalb der App. */
+    /** Alle Zellen mit Treffern, mit [transform] umgerechnet (z. B. in Etagen-Koordinaten). */
     @Synchronized
-    fun exportCells(): List<EvidenceCell> {
+    fun exportCells(transform: app.wlanheatmap.model.Transform2 = app.wlanheatmap.model.Transform2.IDENTITY): List<EvidenceCell> {
         if (maxI < 0) return emptyList()
         val out = ArrayList<EvidenceCell>()
         fun r(v: Float) = Math.round(v * 100f) / 100f
         for (j in minJ..maxJ) {
             for (i in minI..maxI) {
                 val k = j * size + i
-                if (hits[k] >= 0.5f) {
+                if (hits[k] >= 0.5f || door[k] > 0f || window[k] > 0f) {
+                    val p = transform.apply(app.wlanheatmap.model.Vec2((i - half + 0.5f) * cellM, (j - half + 0.5f) * cellM))
                     out += EvidenceCell(
-                        x = r((i - half + 0.5f) * cellM),
-                        z = r((j - half + 0.5f) * cellM),
+                        x = r(p.x),
+                        z = r(p.y),
                         hits = r(hits[k]),
                         free = r(free[k]),
+                        door = r(door[k]),
+                        window = r(window[k]),
                     )
                 }
             }
@@ -149,6 +202,8 @@ class WallEvidence(val cellM: Float = 0.05f, private val size: Int = 800) {
     fun clear() {
         hits.fill(0f)
         free.fill(0f)
+        door.fill(0f)
+        window.fill(0f)
         minI = Int.MAX_VALUE; maxI = -1; minJ = Int.MAX_VALUE; maxJ = -1
         version++
     }

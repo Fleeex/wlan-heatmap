@@ -23,6 +23,8 @@ object DepthCollector {
 
     // Nur vom GL-Thread benutzt: wiederverwendete Puffer statt Allokation pro Bild/Pixel.
     private var scratch = FloatArray(0)
+    private var doorBuf = FloatArray(0)
+    private var windowBuf = FloatArray(0)
     private val m = FloatArray(16)
 
     /** @return true, wenn ein Tiefenbild verarbeitet wurde. */
@@ -67,6 +69,12 @@ object DepthCollector {
             if (scratch.size < 2 * w * h) scratch = FloatArray(2 * w * h)
             val out = scratch
             var n = 0
+            var nDoor = 0
+            var nWindow = 0
+            if (doorBuf.size < 2 * w * h) {
+                doorBuf = FloatArray(2 * w * h)
+                windowBuf = FloatArray(2 * w * h)
+            }
             pose.toMatrix(m, 0) // spaltenweise 4x4: Kamera -> Welt
             for (v in 0 until h) {
                 for (u in 0 until w) {
@@ -89,6 +97,14 @@ object DepthCollector {
                     if (segmentation != null) {
                         val cls = segmentation.classAt(wx, wy, wz)
                         if (cls != null && Seg.isFurniture(cls)) continue
+                        if (cls == Seg.DOOR || cls == Seg.WINDOW) {
+                            val o = if (cls == Seg.DOOR) doorBuf else windowBuf
+                            val k = if (cls == Seg.DOOR) nDoor++ else nWindow++
+                            if (2 * k + 1 < o.size) {
+                                o[2 * k] = wx
+                                o[2 * k + 1] = wz
+                            }
+                        }
                     }
                     out[2 * n] = wx
                     out[2 * n + 1] = wz
@@ -96,6 +112,8 @@ object DepthCollector {
                 }
             }
             evidence.addPoints(out, n, pose.tx(), pose.tz(), HIT_WEIGHT, FREE_WEIGHT)
+            if (nDoor > 0) evidence.addOpeningPoints(doorBuf, minOf(nDoor, doorBuf.size / 2), isDoor = true)
+            if (nWindow > 0) evidence.addOpeningPoints(windowBuf, minOf(nWindow, windowBuf.size / 2), isDoor = false)
             return true
         } finally {
             depth.close()
