@@ -104,4 +104,28 @@ class RoomSnapperTest {
         val left = RoomSnapper.cleanAutoWalls(listOf(inside, stub, neighbour), manual, listOf(manual.map { it.a }))
         assertEquals(listOf(neighbour), left)
     }
+
+    @Test
+    fun uncertainCornersFollowTheDataCertainOnesStay() {
+        val map = scannedRoom()
+        // Linke Wand 45 cm zu weit rechts gesetzt
+        val manual = room(Vec2(0.45f, 0f), Vec2(4f, 0f), Vec2(4f, 3f), Vec2(0.45f, 3f))
+        val corners = manual.map { it.a }
+        val unsure = RoomSnapper.optimize(manual, map, corners, listOf(0.4f, 0.05f, 0.05f, 0.4f))
+        assertEquals("unsichere Ecke folgt den Daten", 0f, unsure[0].a.x, 0.08f)
+        val sure = RoomSnapper.optimize(manual, map, corners, listOf(0.04f, 0.04f, 0.04f, 0.04f))
+        assertEquals("sichere Ecke bleibt", 0.45f, sure[0].a.x, 0.06f)
+    }
+
+    @Test
+    fun cornerUncertaintyGrowsWithDistanceAndFlatAngle() {
+        fun ray(horiz: Float): app.wlanheatmap.model.CornerRay {
+            val len = kotlin.math.hypot(horiz, 1.3f)
+            return app.wlanheatmap.model.CornerRay(0f, 1.3f, 0f, horiz / len, -1.3f / len, 0f, ceiling = false)
+        }
+        val near = ray(1.0f).sigmaM(0f, null)!!
+        val far = ray(4.0f).sigmaM(0f, null)!!
+        assertTrue("nah $near", near < 0.1f)
+        assertTrue("fern $far", far > 2 * near)
+    }
 }

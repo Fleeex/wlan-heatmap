@@ -31,42 +31,64 @@ object RoomSnapper {
     private const val BEHIND_MAX_M = 1.5f
     private const val OFF_AXIS_DEG = 12.0
     private const val OFF_AXIS_MAX_LEN_M = 3f
-    private const val TRIM_M = 0.15f // Wandenden nicht mitbewerten (Ecken sind unscharf)
+    private const val TRIM_M = 0.15f
+    private const val K_DATA = 4f
+    private const val SUPPORT_D0 = 8f
+    private const val ROT_SIGMA_DEG = 3.0
+    private const val MIN_SIGMA_M = 0.04f
+    private const val DEFAULT_SIGMA_M = 0.15f
+    private const val MAX_RANGE_M = 1.0f // Wandenden nicht mitbewerten (Ecken sind unscharf)
 
-    fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> {
+    fun snap(walls: List<Wall>, map: DensityMap?): List<Wall> = optimize(walls, map, emptyList(), emptyList())
+
+    /**
+     * Raum als Abwägung zwischen gesetzten Ecken und Messdaten (Energie-Minimierung):
+     *
+     *   E = Σ_Wände [ −K · Stützung(o) + ½ (o / σ)² ]  +  ½ (θ / σθ)²
+     *
+     *  - o: Querverschiebung einer Wand, θ: gemeinsame Drehung (rechte Winkel bleiben erhalten)
+     *  - σ: Unsicherheit der Ecken dieser Wand – aus Entfernung und Blickwinkel beim Anpeilen
+     *    (nahe, steil angepeilte Ecken ≈ 5 cm, ferne, flach angepeilte bis 1 m)
+     *  - Stützung = Kontrast/(Kontrast + D0): wie deutlich die Wanddichte dort einen Kamm bildet.
+     *    Je mehr gemessen wurde, desto näher an 1 – die Messdaten gewinnen mit der Zeit an Gewicht.
+     * Ausgangspunkt sind immer die gemessenen Ecken; das Ergebnis hängt nur von ihnen und den
+     * gesammelten Daten ab und konvergiert, statt sich aufzuschaukeln.
+     */
+    fun optimize(walls: List<Wall>, map: DensityMap?, measured: List<Vec2>, sigmas: List<Float>): List<Wall> {
         if (map == null || walls.isEmpty()) return walls
         val closed = walls.size >= 3 && walls.indices.all { i ->
             dist(walls[i].b, walls[(i + 1) % walls.size].a) < 1e-3f
+        }
+        val wallSigma = FloatArray(walls.size) { i ->
+            max(MIN_SIGMA_M, (sigmaNear(walls[i].a, measured, sigmas) + sigmaNear(walls[i].b, measured, sigmas)) / 2)
         }
         val cx = walls.map { (it.a.x + it.b.x) / 2 }.average().toFloat()
         val cz = walls.map { (it.a.y + it.b.y) / 2 }.average().toFloat()
 
         var bestRot = 0.0
-        var bestTotal = -1f
+        var bestEnergy = Float.MAX_VALUE
         var bestOffsets = FloatArray(walls.size)
         var rot = -MAX_ROT_DEG
         while (rot <= MAX_ROT_DEG + 1e-9) {
             val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(rot)) }
             val offsets = FloatArray(walls.size)
-            var total = 0f
+            var energy = (0.5 * (rot / ROT_SIGMA_DEG) * (rot / ROT_SIGMA_DEG)).toFloat()
             rotated.forEachIndexed { i, w ->
-                val (off, score) = bestOffset(w, map)
+                val (off, e) = bestEdge(w, map, wallSigma[i])
                 offsets[i] = off
-                total += score * length(w)
+                energy += e
             }
-            // Bei Gleichstand die kleinere Drehung bevorzugen
-            if (total > bestTotal * 1.02f || (abs(rot) < abs(bestRot) && total >= bestTotal * 0.98f)) {
-                bestTotal = total
+            if (energy < bestEnergy - 1e-4f) {
+                bestEnergy = energy
                 bestRot = rot
                 bestOffsets = offsets
             }
             rot += ROT_STEP_DEG
         }
-        if (bestTotal <= 0f) return walls
+        if (abs(bestRot) < 1e-9 && bestOffsets.all { it == 0f }) return walls
 
         val rotated = walls.map { rotate(it, cx, cz, Math.toRadians(bestRot)) }
         val shifted = rotated.mapIndexed { i, w -> shift(w, bestOffsets[i]) }
-        if (shifted.indices.none { bestOffsets[it] != 0f }) return walls // nichts Belastbares gefunden
         if (!closed) return shifted
 
         // Ecken neu als Schnittpunkte
@@ -74,6 +96,48 @@ object RoomSnapper {
         val corners = List(n) { i -> intersect(shifted[(i - 1 + n) % n], shifted[i]) ?: shifted[i].a }
         val result = List(n) { Wall(corners[it], corners[(it + 1) % n]) }
         return if (RoomPolygon.selfIntersects(corners)) walls else result
+    }
+
+    /** Beste Verschiebung einer Wand und ihre Energie (Datenterm + Prior der Ecken). */
+    private fun bestEdge(w: Wall, map: DensityMap, sigma: Float): Pair<Float, Float> {
+        val len = length(w)
+        if (len < 2 * TRIM_M + 0.2f) return 0f to 0f
+        val ux = (w.b.x - w.a.x) / len
+        val uz = (w.b.y - w.a.y) / len
+        val ax = w.a.x + ux * TRIM_M
+        val az = w.a.y + uz * TRIM_M
+        val bx = w.b.x - ux * TRIM_M
+        val bz = w.b.y - uz * TRIM_M
+        val range = (3 * sigma).coerceIn(0.1f, MAX_RANGE_M)
+        var bestOff = 0f
+        var bestE = Float.MAX_VALUE
+        var off = -range
+        while (off <= range + 1e-6f) {
+            val c = map.meanAlong(ax, az, bx, bz, off)
+            val side = max(map.meanAlong(ax, az, bx, bz, off + SIDE_M), map.meanAlong(ax, az, bx, bz, off - SIDE_M))
+            val contrast = max(0f, c - side)
+            val support = contrast / (contrast + SUPPORT_D0)
+            val e = -K_DATA * support + 0.5f * (off / sigma) * (off / sigma)
+            if (e < bestE - 1e-5f || (abs(e - bestE) <= 1e-5f && abs(off) < abs(bestOff))) {
+                bestE = e
+                bestOff = off
+            }
+            off += SHIFT_STEP_M
+        }
+        return bestOff to bestE
+    }
+
+    private fun sigmaNear(p: Vec2, measured: List<Vec2>, sigmas: List<Float>): Float {
+        var best = DEFAULT_SIGMA_M
+        var bestD = 0.8f
+        for (i in measured.indices) {
+            val d = dist(p, measured[i])
+            if (d < bestD) {
+                bestD = d
+                best = sigmas.getOrElse(i) { DEFAULT_SIGMA_M }
+            }
+        }
+        return best
     }
 
     /**

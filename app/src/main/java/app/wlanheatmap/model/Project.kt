@@ -47,6 +47,9 @@ data class Room(
     val id: String,
     val name: String,
     val corners: List<Vec2>,
+    /** Gemessene (angepeilte) Ecken und ihre Unsicherheit – Grundlage für die Neuberechnung mit mehr Daten. */
+    val userCorners: List<Vec2> = emptyList(),
+    val cornerSigmas: List<Float> = emptyList(),
 ) {
     val walls: List<Wall> get() = PlanMath.closedWalls(corners)
     val areaM2: Float get() = PlanMath.area(corners)

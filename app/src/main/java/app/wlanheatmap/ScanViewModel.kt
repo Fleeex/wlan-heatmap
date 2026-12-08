@@ -50,7 +50,15 @@ enum class Tool(val label: String) {
 enum class AlignState { NOT_NEEDED, SEARCHING, UNCERTAIN, ALIGNED }
 
 /** Raum dieser Sitzung: entweder aus angepeilten Strahlen (wird laufend korrigiert) oder fest (geladen). */
-data class SessionRoom(val id: String, val name: String, val rays: List<CornerRay>? = null, val fixed: List<Vec2>? = null)
+data class SessionRoom(
+    val id: String,
+    val name: String,
+    val rays: List<CornerRay>? = null,
+    val fixed: List<Vec2>? = null,
+    /** Geladene Räume: gemessene Ecken mit Unsicherheit – werden mit neuen Daten weiter optimiert. */
+    val measured: List<Vec2>? = null,
+    val sigmas: List<Float>? = null,
+)
 
 data class SessionOpening(val id: String, val type: OpeningType, val rays: List<CornerRay>? = null, val fixed: Pair<Vec2, Vec2>? = null)
 
@@ -221,11 +229,27 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val map = snapshot?.let { WallDensityExtractor.densityMap(it) }
 
             val builtRooms = rooms.map { sr ->
-                val corners = sr.fixed ?: projectRays(sr.rays.orEmpty(), heights.first, heights.second)
-                val cleaned = if (sr.rays != null) RoomSnapper.pruneCorners(corners, map) else corners
-                val poly = RoomPolygon.fromCorners(cleaned)
-                val snapped = if (sr.rays != null) RoomSnapper.snap(poly, map) else poly
-                Room(sr.id, sr.name, if (snapped.size == 1) listOf(snapped[0].a, snapped[0].b) else snapped.map { it.a })
+                // Gemessene Ecken + Unsicherheit: aus den Strahlen (aktuelle Höhen) oder gespeichert
+                val (pts, sig) = when {
+                    sr.rays != null -> {
+                        val valid = sr.rays.filter { it.project(heights.first, heights.second) != null }
+                        valid.map { it.project(heights.first, heights.second)!! } to
+                            valid.map { it.sigmaM(heights.first, heights.second) ?: 0.15f }
+                    }
+                    sr.measured != null -> sr.measured to (sr.sigmas ?: List(sr.measured.size) { 0.15f })
+                    else -> null to null
+                }
+                if (pts == null || sig == null) {
+                    Room(sr.id, sr.name, sr.fixed.orEmpty())
+                } else {
+                    val poly = RoomPolygon.fromCorners(RoomSnapper.pruneCorners(pts, map))
+                    val opt = RoomSnapper.optimize(poly, map, pts, sig)
+                    Room(
+                        sr.id, sr.name,
+                        if (opt.size == 1) listOf(opt[0].a, opt[0].b) else opt.map { it.a },
+                        userCorners = pts, cornerSigmas = sig,
+                    )
+                }
             }
             val roomWalls = builtRooms.flatMap { it.walls }
             val polys = builtRooms.filter { it.corners.size >= 3 }.map { it.corners }
@@ -310,7 +334,13 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
         val inv = t.inverse()
         val floor = project.floors[floorIndex]
         evidence.importCells(floor.evidence, inv)
-        sessionRooms = floor.rooms.map { SessionRoom(it.id, it.name, fixed = it.corners.map(inv::apply)) } + sessionRooms
+        sessionRooms = floor.rooms.map {
+            if (it.userCorners.isNotEmpty()) {
+                SessionRoom(it.id, it.name, measured = it.userCorners.map(inv::apply), sigmas = it.cornerSigmas)
+            } else {
+                SessionRoom(it.id, it.name, fixed = it.corners.map(inv::apply))
+            }
+        } + sessionRooms
         sessionOpenings = floor.openings.filter { !it.auto }
             .map { SessionOpening(it.id, it.type, fixed = inv.apply(it.a) to inv.apply(it.b)) } + sessionOpenings
         suppressed = floor.suppressedOpenings.map(inv::apply) + suppressed
@@ -552,7 +582,7 @@ class ScanViewModel(app: Application) : AndroidViewModel(app) {
             val old = project.floors[floorIndex]
             val ceilingHeight = if (st.floorY != null && st.ceilingY != null) st.ceilingY - st.floorY else old.ceilingHeightM
             val floor = old.copy(
-                rooms = st.rooms.map { r -> r.copy(corners = r.corners.map(t::apply)) },
+                rooms = st.rooms.map { r -> r.copy(corners = r.corners.map(t::apply), userCorners = r.userCorners.map(t::apply)) },
                 openings = st.openings.map { o -> o.copy(a = t.apply(o.a), b = t.apply(o.b)) },
                 autoWalls = st.walls.map(t::apply),
                 samples = st.samples.map { s -> s.copy(pos = t.apply(s.pos)) },

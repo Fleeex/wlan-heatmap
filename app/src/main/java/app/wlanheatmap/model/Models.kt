@@ -33,6 +33,26 @@ data class CornerRay(
         if (t < 0.2f || t > 15f) return null
         return Vec2(ox + t * dx, oz + t * dz)
     }
+
+    /**
+     * Unsicherheit (1σ, Meter) der angepeilten Position auf dem Grundriss: Zielfehler ≈ 1,2° wird mit
+     * Entfernung / Steilheit des Blicks vergrößert, dazu der Fehler der Boden- bzw. Deckenhöhe.
+     */
+    fun sigmaM(floorY: Float?, ceilingY: Float?): Float? {
+        val planeY = (if (ceiling) ceilingY else floorY) ?: return null
+        if (kotlin.math.abs(dy) < 1e-4f) return null
+        val t = (planeY - oy) / dy
+        if (t < 0.2f || t > 15f) return null
+        val horiz = t * kotlin.math.hypot(dx, dz)
+        val vert = kotlin.math.abs(planeY - oy)
+        val aim = t * AIM_ERROR_RAD / kotlin.math.max(kotlin.math.abs(dy), 0.1f)
+        val heightErr = (if (ceiling) 0.06f else 0.03f) * horiz / kotlin.math.max(vert, 0.2f)
+        return kotlin.math.sqrt(aim * aim + heightErr * heightErr + 0.03f * 0.03f).coerceIn(0.05f, 1f)
+    }
+
+    private companion object {
+        const val AIM_ERROR_RAD = 0.02f
+    }
 }
 
 /** Wand als Strecke im Grundriss. */
